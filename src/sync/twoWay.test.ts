@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { decideTwoWayFileAction } from './twoWay.js';
+import {
+  decideMissingLocalAction,
+  decideRemoteGoneAction,
+  decideTwoWayFileAction,
+} from './twoWay.js';
 
 describe('two-way beta conflict policy', () => {
   const decide = (
@@ -19,4 +23,19 @@ describe('two-way beta conflict policy', () => {
     expect(decide(true, false, true, true)).toBe('conflict'));
   test('leaves a local-only edit for upload', () =>
     expect(decide(true, false, false, true)).toBe('keep_local'));
+});
+
+describe('two-way delete policy', () => {
+  test('downloads a file never seen before', () =>
+    expect(decideMissingLocalAction({ hasPrevious: false, remoteChanged: true })).toBe('download'));
+  test('propagates a local delete of an unchanged file', () =>
+    expect(decideMissingLocalAction({ hasPrevious: true, remoteChanged: false })).toBe(
+      'propagate_local_delete'
+    ));
+  test('keeps a remote edit over a local delete', () =>
+    expect(decideMissingLocalAction({ hasPrevious: true, remoteChanged: true })).toBe('download'));
+  test('keeps a local edit over a remote delete', () =>
+    expect(decideRemoteGoneAction({ localModified: true })).toBe('keep_and_reupload'));
+  test('recovers an unmodified file deleted remotely', () =>
+    expect(decideRemoteGoneAction({ localModified: false })).toBe('recover'));
 });

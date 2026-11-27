@@ -78,23 +78,7 @@ export async function deleteNode(
   // Delete the node
   try {
     // Step 1: Move to trash (gracefully handle if already trashed)
-    try {
-      for await (const result of client.trashNodes([targetNode.uid])) {
-        if (!result.ok) {
-          const errorStr = String(result.error).toLowerCase();
-          // Continue if already trashed
-          if (!errorStr.includes('already') && !errorStr.includes('trashed')) {
-            throw new Error(`Failed to trash: ${result.error}`);
-          }
-        }
-      }
-    } catch (trashError) {
-      const errorStr = String(trashError).toLowerCase();
-      // If already trashed, continue to deletion step
-      if (!errorStr.includes('already') && !errorStr.includes('trashed')) {
-        throw trashError;
-      }
-    }
+    await trashOrThrow(client, targetNode.uid);
 
     // Step 2: Permanently delete from trash (only if not trashOnly)
     if (!trashOnly) {
@@ -122,4 +106,38 @@ export async function deleteNode(
       error: (error as Error).message,
     };
   }
+}
+
+/** Move one node to the trash; a node already in the trash is not an error. */
+async function trashOrThrow(client: DeleteProtonDriveClient, nodeUid: string): Promise<void> {
+  try {
+    for await (const result of client.trashNodes([nodeUid])) {
+      if (!result.ok) {
+        const errorStr = String(result.error).toLowerCase();
+        // Continue if already trashed
+        if (!errorStr.includes('already') && !errorStr.includes('trashed')) {
+          throw new Error(`Failed to trash: ${result.error}`);
+        }
+      }
+    }
+  } catch (trashError) {
+    const errorStr = String(trashError).toLowerCase();
+    // If already trashed, continue to deletion step
+    if (!errorStr.includes('already') && !errorStr.includes('trashed')) {
+      throw trashError;
+    }
+  }
+}
+
+/**
+ * Move to the trash the node with this UID, never deleting it permanently. Used once that
+ * very node has been checked, so that a node put at the same path meanwhile is not trashed.
+ */
+export async function trashNodeByUid(
+  client: DeleteProtonDriveClient,
+  nodeUid: string,
+  dryRun = false
+): Promise<void> {
+  if (dryRun) return;
+  await trashOrThrow(client, nodeUid);
 }

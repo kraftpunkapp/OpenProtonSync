@@ -7,7 +7,7 @@
 import { SyncEventType } from '../db/schema.js';
 import { db } from '../db/index.js';
 import { createNode } from '../proton/create.js';
-import { deleteNode } from '../proton/delete.js';
+import { deleteNode, trashNodeByUid } from '../proton/delete.js';
 import { logger } from '../logger.js';
 import { DEFAULT_SYNC_CONCURRENCY, getConfig } from '../config.js';
 import type { ProtonDriveClient } from '../proton/types.js';
@@ -20,6 +20,7 @@ import {
   categorizeError,
   scheduleRetry,
   discardJob,
+  enqueueJob,
 } from './queue.js';
 import {
   getNodeMapping,
@@ -29,8 +30,16 @@ import {
 } from './nodes.js';
 import { storeFileState, deleteChangeToken, deleteChangeTokensUnderPath } from './fileState.js';
 import { isPathExcluded } from './exclusions.js';
-import { findSyncDirForJob } from './paths.js';
+import { buildRemotePath, findSyncDirForJob } from './paths.js';
 import { allowsRemoteDelete } from './syncMode.js';
+import {
+  checkTwoWayDelete,
+  findTwoWayUploadConflict,
+  forgetRemoteStatesUnder,
+  localPathOnDisk,
+  recordUploadedBaseline,
+  TWO_WAY_COLLISION_BLOCK,
+} from './twoWay.js';
 
 // ============================================================================
 // Task Pool State (persistent across iterations)
@@ -200,32 +209,95 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
   }
 
   try {
+    if (syncDir.sync_mode === 'two_way' && eventType !== SyncEventType.DELETE) {
+      // Siblings the local volume cannot hold apart: an upload would land in either one, or
+      // (a local case-only rename) create a remote sibling of the synced entry.
+      const conflict = await findTwoWayUploadConflict(client, syncDir, remotePath, dryRun);
+      if (conflict?.kind === 'variant') {
+        const onDisk = await localPathOnDisk(syncDir.source_path, localPath);
+        const onDiskRemote = onDisk ? buildRemotePath(syncDir, onDisk) : null;
+        if (onDisk && onDiskRemote && onDisk !== localPath) {
+          // The disk no longer uses this spelling (the reconciliation restores the remote
+          // one): the same entry is queued again under its spelling on disk.
+          logger.info(`[two-way beta] Spelling changed on disk, requeued: ${onDisk}`);
+          db.transaction((tx) => {
+            discardJob(id, localPath, dryRun, tx);
+            const requeued = { eventType, localPath: onDisk, remotePath: onDiskRemote };
+            enqueueJob({ ...requeued, changeToken: job.changeToken }, dryRun, tx);
+          });
+          return;
+        }
+      }
+      if (conflict) {
+        const message =
+          conflict.kind === 'collision'
+            ? `${TWO_WAY_COLLISION_BLOCK}${conflict.path}`
+            : `${TWO_WAY_COLLISION_BLOCK}${conflict.wanted} (already on the drive as ${conflict.existing})`;
+        logger.warn(`[two-way beta] ${message}`);
+        db.transaction((tx) => markJobBlocked(id, localPath, message, dryRun, tx));
+        return;
+      }
+    }
+
     switch (eventType) {
       case SyncEventType.DELETE: {
-        const config = getConfig();
-        const trashOnly = config.remote_delete_behavior === 'trash';
-        const actionLabel = trashOnly ? 'Trashing' : 'Permanently deleting';
-        logger.info(`${actionLabel}: ${remotePath}`);
-
+        const twoWay = syncDir.sync_mode === 'two_way';
         // Check if this is a directory before deleting (needed for cleanup)
         const mapping = getNodeMapping(localPath, remotePath);
-        const isDirectory = mapping?.isDirectory ?? false;
+        let isDirectory = mapping?.isDirectory ?? false;
 
-        const { existed, trashed } = await deleteNodeOrThrow(client, remotePath, dryRun, trashOnly);
-        if (!existed) {
-          logger.info(`Already gone: ${remotePath}`);
+        if (twoWay) {
+          // Deleted on one side, modified on the other: the modified version is kept.
+          const check = await checkTwoWayDelete(
+            client,
+            syncDir,
+            currentConfig,
+            localPath,
+            remotePath
+          );
+          if (check.action === 'keep') {
+            logger.warn(`[two-way beta] Remote delete skipped, ${check.reason}: ${remotePath}`);
+            db.transaction((tx) => discardJob(id, localPath, dryRun, tx));
+            return;
+          }
+          if (check.action === 'trash') {
+            // Always recoverable, and only the node that was checked.
+            logger.info(`Trashing: ${remotePath}`);
+            await trashNodeByUid(client, check.nodeUid, dryRun);
+            isDirectory ||= check.isDirectory;
+            logger.info(`Trashed: ${remotePath}`);
+          } else {
+            logger.info(`Already gone: ${remotePath}`);
+          }
         } else {
-          logger.info(trashed ? `Trashed: ${remotePath}` : `Permanently deleted: ${remotePath}`);
+          const config = getConfig();
+          const trashOnly = config.remote_delete_behavior === 'trash';
+          const actionLabel = trashOnly ? 'Trashing' : 'Permanently deleting';
+          logger.info(`${actionLabel}: ${remotePath}`);
+
+          const { existed, trashed } = await deleteNodeOrThrow(
+            client,
+            remotePath,
+            dryRun,
+            trashOnly
+          );
+          if (!existed) {
+            logger.info(`Already gone: ${remotePath}`);
+          } else {
+            logger.info(trashed ? `Trashed: ${remotePath}` : `Permanently deleted: ${remotePath}`);
+          }
         }
         // Remove node mapping and file_state on delete
         db.transaction((tx) => {
           deleteChangeToken(localPath, dryRun, tx);
           deleteNodeMapping(localPath, remotePath, dryRun, tx);
           // For directories, also clean up all children entries
+          // Directories only: these helpers match with LIKE (wildcards, case folding).
           if (isDirectory) {
             deleteChangeTokensUnderPath(localPath, tx);
             deleteNodeMappingsUnderPath(localPath, remotePath, tx);
           }
+          if (twoWay && !dryRun) forgetRemoteStatesUnder(syncDir.source_path, localPath, tx);
           markJobSynced(id, localPath, dryRun, tx);
         });
         return;
@@ -250,6 +322,17 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
           }
           markJobSynced(id, localPath, dryRun, tx);
         });
+        if (syncDir.sync_mode === 'two_way') {
+          await recordUploadedBaseline(
+            client,
+            syncDir,
+            localPath,
+            remotePath,
+            nodeUid,
+            contentSha1,
+            dryRun
+          );
+        }
         return;
       }
 
@@ -273,6 +356,17 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
           }
           markJobSynced(id, localPath, dryRun, tx);
         });
+        if (syncDir.sync_mode === 'two_way') {
+          await recordUploadedBaseline(
+            client,
+            syncDir,
+            localPath,
+            remotePath,
+            nodeUid,
+            null,
+            dryRun
+          );
+        }
 
         return;
       }

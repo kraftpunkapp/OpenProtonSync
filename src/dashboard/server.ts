@@ -7,6 +7,7 @@
 
 import { type Subprocess } from 'bun';
 import { jobEvents, type JobEvent } from '../sync/queue.js';
+import { twoWayStatusEvents } from '../sync/twoWayStatus.js';
 import { logger } from '../logger.js';
 import type { Config } from '../config.js';
 import {
@@ -39,7 +40,7 @@ export type {
 type DashboardSubprocess = Subprocess<'pipe', 'pipe', 'inherit'>;
 
 let dashboardProcess: DashboardSubprocess | null = null;
-let jobEventHandler: ((event: JobEvent) => void) | null = null;
+let jobEventHandler: ((event?: JobEvent) => void) | null = null;
 let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
 let currentAuthStatus: AuthStatusUpdate = { status: 'unauthenticated' };
 let lastSentStatus: DashboardStatus | null = null;
@@ -184,6 +185,7 @@ export function startDashboard(config: Config, dryRun = false): void {
     dashboardProcess = null;
     if (jobEventHandler) {
       jobEvents.off('job', jobEventHandler);
+      twoWayStatusEvents.off('change', jobEventHandler);
       jobEventHandler = null;
     }
   });
@@ -200,6 +202,16 @@ export function startDashboard(config: Config, dryRun = false): void {
     scheduleRefreshFlush();
   };
   jobEvents.on('job', jobEventHandler);
+  // Two-way errors are not jobs, but the dashboard re-reads them on the same refresh.
+  twoWayStatusEvents.on('change', jobEventHandler);
+}
+
+/**
+ * Send a reloaded configuration to the dashboard subprocess, which would otherwise ignore the
+ * mappings changed outside of it (and hide their errors).
+ */
+export function sendConfigToDashboard(config: Config, dryRun: boolean): void {
+  sendToChild({ type: 'config', config, dryRun });
 }
 
 /**
@@ -222,6 +234,7 @@ export async function stopDashboard(): Promise<void> {
     // Remove event listener
     if (jobEventHandler) {
       jobEvents.off('job', jobEventHandler);
+      twoWayStatusEvents.off('change', jobEventHandler);
       jobEventHandler = null;
     }
 

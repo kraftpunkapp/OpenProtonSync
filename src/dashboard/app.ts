@@ -24,6 +24,7 @@ import {
   getRetryJobs,
   retryAllNow,
 } from '../sync/queue.js';
+import { listTwoWayErrors, type TwoWayError } from '../sync/twoWayStatus.js';
 import { FLAGS, ONBOARDING_STATE, setFlag, clearFlag, hasFlag, getFlagData } from '../flags.js';
 import { sendSignal } from '../signals.js';
 import { logger, enableIpcLogging } from '../logger.js';
@@ -73,6 +74,7 @@ import { AddDirectoryModal } from './views/fragments/AddDirectoryModal.js';
 import { NoSyncDirsModal } from './views/fragments/NoSyncDirsModal.js';
 import { StartOnLoginSection } from './views/fragments/StartOnLoginSection.js';
 import { WelcomeModal } from './views/fragments/WelcomeModal.js';
+import { TwoWayErrors } from './views/fragments/TwoWayErrors.js';
 import { icon } from './views/fragments/Icon.js';
 import { createOrderedWriter } from './sse-writer.js';
 
@@ -117,6 +119,7 @@ export const FRAG = {
   dryRunBanner: 'dry-run-banner',
   configInfo: 'config-info',
   welcomeModal: 'welcome-modal',
+  twoWayErrors: 'two-way-errors',
 } as const;
 
 export type FragmentKey = (typeof FRAG)[keyof typeof FRAG];
@@ -136,6 +139,7 @@ export type DashboardSnapshot = {
   syncStatus: SyncStatus;
   dryRun: boolean;
   config: Config | null;
+  twoWayErrors: TwoWayError[];
 };
 
 export function snapshot(): DashboardSnapshot {
@@ -150,6 +154,7 @@ export function snapshot(): DashboardSnapshot {
     syncStatus: currentSyncStatus,
     dryRun: isDryRun,
     config: currentConfig,
+    twoWayErrors: listTwoWayErrors(),
   };
 }
 
@@ -577,6 +582,15 @@ function renderSyncDirsHtml(
     .join('');
 }
 
+/** Render two-way errors, ignoring mappings that are no longer configured as two-way. */
+function renderTwoWayErrors(errors: TwoWayError[], config: Config | null): string {
+  const twoWayPaths = new Set(
+    config?.sync_dirs.filter((dir) => dir.sync_mode === 'two_way').map((dir) => dir.source_path)
+  );
+  const current = errors.filter((error) => twoWayPaths.has(error.sourcePath));
+  return TwoWayErrors({ errors: current })?.toString() ?? '';
+}
+
 /** Render welcome modal */
 function renderWelcomeModal(): string {
   return WelcomeModal({})!.toString();
@@ -656,6 +670,8 @@ export function renderFragment(key: FragmentKey, s: DashboardSnapshot): string {
       return renderConfigInfo(s.config);
     case FRAG.welcomeModal:
       return renderWelcomeModal();
+    case FRAG.twoWayErrors:
+      return renderTwoWayErrors(s.twoWayErrors, s.config);
     default:
       return '';
   }
@@ -886,6 +902,8 @@ app.get('/', async (c) => {
 
   // Server-side render all home page fragments
   const homeContent = homeHtml
+    // A function: error messages may contain '$' replacement patterns.
+    .replace('{{TWO_WAY_ERRORS_CONTENT}}', () => renderFragment(FRAG.twoWayErrors, s))
     .replace('{{STATS_CONTENT}}', renderFragment(FRAG.stats, s))
     .replace('{{CONFIG_INFO_CONTENT}}', renderFragment(FRAG.configInfo, s))
     .replace('{{PENDING_QUEUE_CONTENT}}', renderFragment(FRAG.pendingQueue, s))
@@ -1658,6 +1676,7 @@ app.get('/api/events', async (c) => {
       FRAG.dryRunBanner,
       FRAG.configInfo,
       FRAG.welcomeModal,
+      FRAG.twoWayErrors,
     ]);
 
     // Debounce pushing fragments to the SSE stream
@@ -1684,6 +1703,7 @@ app.get('/api/events', async (c) => {
           FRAG.blockedQueue,
           FRAG.recentQueue,
           FRAG.retryQueue,
+          FRAG.twoWayErrors,
         ]);
       });
     };

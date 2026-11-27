@@ -4,13 +4,13 @@
  * Orchestrates the sync process: coordinates watcher, queue, and processor.
  */
 
-import { existsSync } from 'fs';
+import { existsSync, lstatSync } from 'fs';
 import { db } from '../db/index.js';
 import { SyncEventType } from '../db/schema.js';
 import { logger } from '../logger.js';
 import { registerSignalHandler, unregisterSignalHandler } from '../signals.js';
 import { isPaused, setFlag, FLAGS } from '../flags.js';
-import { sendStatusToDashboard } from '../dashboard/server.js';
+import { sendConfigToDashboard, sendStatusToDashboard } from '../dashboard/server.js';
 import { getConfig, onConfigChange } from '../config.js';
 
 import type { Config, SyncDir } from '../config.js';
@@ -57,7 +57,7 @@ import {
 import { isPathExcluded } from './exclusions.js';
 import { buildRemotePath, normalizeLocalRoot } from './paths.js';
 import { allowsRemoteDelete } from './syncMode.js';
-import { startTwoWaySync, type TwoWayHandle } from './twoWay.js';
+import { createTwoWayController, startTwoWaySync } from './twoWay.js';
 import { isRemoteApplication } from './remoteEcho.js';
 import {
   JOB_IDLE_POLL_INTERVAL_MS,
@@ -105,6 +105,16 @@ function resolveSyncTarget(
 
   // syncDir owns both paths: remotePath was built from it
   return { localPath, remotePath, syncDir };
+}
+
+/** Whether a path still resolves to an entry, without following a final symlink. */
+function resolvesToEntry(localPath: string): boolean {
+  try {
+    lstatSync(localPath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ============================================================================
@@ -168,6 +178,7 @@ async function handleFileChange(file: FileChange, config: Config, dryRun: boolea
   }
 
   const { localPath, remotePath, syncDir } = target;
+  const twoWay = syncDir.sync_mode === 'two_way';
 
   if (isRemoteApplication(localPath)) {
     logger.debug(`[two-way beta] Suppressed local echo: ${file.name}`);
@@ -178,6 +189,13 @@ async function handleFileChange(file: FileChange, config: Config, dryRun: boolea
   const excludePatterns = getConfig().exclude_patterns;
   if (isPathExcluded(localPath, file.watchRoot, excludePatterns)) {
     logger.debug(`[watcher] Skipping excluded path: ${file.name}`);
+    return;
+  }
+
+  if (!file.exists && twoWay && resolvesToEntry(localPath)) {
+    // Another spelling of a present entry (a case-only rename on a case-insensitive volume),
+    // or an unavailable one (a broken symlink): its state is kept, nothing is deleted.
+    logger.debug(`[watcher] [skip] delete of a path that still resolves: ${file.name}`);
     return;
   }
 
@@ -297,7 +315,7 @@ async function handleFileChange(file: FileChange, config: Config, dryRun: boolea
 /**
  * Process a batch of file change events (from startup scan or reconciliation).
  */
-async function handleFileChangeBatch(
+export async function handleFileChangeBatch(
   files: FileChange[],
   config: Config,
   dryRun: boolean
@@ -328,15 +346,16 @@ export async function runOneShotSync(options: SyncOptions): Promise<void> {
 
   // Pull remote changes first so the local scan observes the new baseline and
   // does not echo downloaded files straight back as uploads.
-  const twoWayHandle = await startTwoWaySync(client, config, dryRun);
-  twoWayHandle.stop();
+  const twoWayHandle = await startTwoWaySync(client, config, dryRun, { subscribe: false });
+  await twoWayHandle.stop();
 
   // Query all changes and enqueue jobs
   const totalChanges = await queryAllChanges(config, (files) =>
     handleFileChangeBatch(files, config, dryRun)
   );
 
-  if (totalChanges === 0) {
+  // The two-way pass may have queued jobs too, such as the propagation of a local delete.
+  if (totalChanges === 0 && getPendingJobCount() === 0) {
     logger.info('No changes to sync');
     return;
   }
@@ -383,7 +402,10 @@ export async function runWatchMode(options: SyncOptions): Promise<void> {
 
   // Establish the remote baseline before the local startup scan. Downloaded
   // files are recorded in file_state, suppressing watcher echo uploads.
-  let twoWayHandle: TwoWayHandle = await startTwoWaySync(client, config, dryRun);
+  const twoWay = createTwoWayController((current, signal) =>
+    startTwoWaySync(client, current, dryRun, { signal })
+  );
+  await twoWay.restart(config);
 
   // Scan for changes that happened while we were offline
   logger.info('Checking for changes since last run...');
@@ -408,6 +430,7 @@ export async function runWatchMode(options: SyncOptions): Promise<void> {
       .then(async () => {
         logger.info('Sync mappings or exclusions changed; rebuilding safe queue...');
         const newConfig = getConfig();
+        sendConfigToDashboard(newConfig, dryRun);
         db.transaction((tx) => {
           cleanupOrphanedJobs(dryRun, tx);
           cleanupOrphanedNodeMappings(tx);
@@ -415,8 +438,8 @@ export async function runWatchMode(options: SyncOptions): Promise<void> {
         });
 
         await setupWatchSubscriptions(newConfig, createChangeHandler());
-        twoWayHandle.stop();
-        twoWayHandle = await startTwoWaySync(client, newConfig, dryRun);
+        // Waits for the reconciliation of the previous sync: never two on one folder.
+        await twoWay.restart(newConfig);
         logger.info('Checking configured directories in bounded batches...');
         const totalChanges = await queryAllChanges(newConfig, createChangeHandler());
         if (totalChanges > 0) logger.info(`Queued ${totalChanges} current changes`);
@@ -460,7 +483,16 @@ export async function runWatchMode(options: SyncOptions): Promise<void> {
 
   // Cleanup
   reconciliationHandle.stop();
-  twoWayHandle.stop();
+  // Also stops a sync that a config reload in progress is starting.
+  let shutdownTimer: ReturnType<typeof setTimeout> | undefined;
+  const twoWayStopped = await Promise.race([
+    twoWay.shutdown().then(() => true),
+    new Promise<false>((resolve) => {
+      shutdownTimer = setTimeout(() => resolve(false), SHUTDOWN_TIMEOUT_MS);
+    }),
+  ]);
+  clearTimeout(shutdownTimer);
+  if (!twoWayStopped) logger.warn('Shutdown timeout: two-way reconciliation abandoned');
   await processorHandle.stop();
 }
 

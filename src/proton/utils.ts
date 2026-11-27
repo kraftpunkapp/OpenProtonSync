@@ -53,6 +53,14 @@ export function parsePath(localPath: string): ParsedPath {
 // ============================================================================
 
 /**
+ * Same name once Unicode-normalized: macOS may spell a local name decomposed (NFD) while
+ * another client stored it composed (NFC). An exact match is always preferred.
+ */
+function sameName(a: string, b: string): boolean {
+  return a.normalize('NFC') === b.normalize('NFC');
+}
+
+/**
  * Find a node (file or folder) by name in a parent folder.
  * Returns { uid, type } if found, null otherwise.
  *
@@ -67,12 +75,15 @@ export async function findNodeByName(
   name: string
 ): Promise<{ uid: string; type: string } | null> {
   let found: { uid: string; type: string } | null = null;
+  let equivalent: { uid: string; type: string } | null = null;
   for await (const node of client.iterateFolderChildren(parentFolderUid)) {
     if (!found && node.ok && node.value?.name === name) {
       found = { uid: node.value.uid, type: node.value.type };
+    } else if (!equivalent && node.ok && node.value && sameName(node.value.name, name)) {
+      equivalent = { uid: node.value.uid, type: node.value.type };
     }
   }
-  return found;
+  return found ?? equivalent;
 }
 
 /**
@@ -85,7 +96,17 @@ export async function findFileByName(
   fileName: string
 ): Promise<NodeData | null> {
   let found: NodeData | null = null;
+  let equivalent: NodeData | null = null;
   for await (const node of client.iterateFolderChildren(folderUid)) {
+    if (
+      !equivalent &&
+      node.ok &&
+      node.value?.type === 'file' &&
+      node.value.name !== fileName &&
+      sameName(node.value.name, fileName)
+    ) {
+      equivalent = node.value;
+    }
     if (!found && node.ok && node.value?.name === fileName && node.value.type === 'file') {
       const nodeValue = node.value as NodeData;
       const activeRev = nodeValue.activeRevision;
@@ -101,6 +122,14 @@ export async function findFileByName(
       };
     }
   }
+  if (!found && equivalent) {
+    const activeRev = equivalent.activeRevision;
+    found = {
+      ...equivalent,
+      size: activeRev?.claimedSize ?? equivalent.totalStorageSize ?? undefined,
+      updatedAt: activeRev?.claimedModificationTime ?? equivalent.creationTime ?? undefined,
+    };
+  }
   return found;
 }
 
@@ -114,12 +143,20 @@ export async function findFolderByName(
   folderName: string
 ): Promise<string | null> {
   let foundUid: string | null = null;
+  let equivalentUid: string | null = null;
   for await (const node of client.iterateFolderChildren(parentFolderUid)) {
     if (!foundUid && node.ok && node.value?.type === 'folder' && node.value.name === folderName) {
       foundUid = node.value.uid;
+    } else if (
+      !equivalentUid &&
+      node.ok &&
+      node.value?.type === 'folder' &&
+      sameName(node.value.name, folderName)
+    ) {
+      equivalentUid = node.value.uid;
     }
   }
-  return foundUid;
+  return foundUid ?? equivalentUid;
 }
 
 // ============================================================================

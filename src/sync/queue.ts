@@ -13,7 +13,7 @@ import { logger, isDebugEnabled } from '../logger.js';
 import { isPathWatched } from '../config.js';
 import { getConfig } from '../config.js';
 import { isPathExcluded } from './exclusions.js';
-import { findSyncDirForJob } from './paths.js';
+import { findSyncDirForJob, isLocalPathInside } from './paths.js';
 import {
   RETRY_DELAYS_SEC,
   JITTER_FACTOR,
@@ -844,6 +844,44 @@ export function getRetryJobs() {
     )
     .orderBy(schema.syncJobs.retryAt)
     .all();
+}
+
+/**
+ * Return to PENDING the BLOCKED jobs under a local folder whose error starts with a given
+ * prefix, once their cause may be gone. Other blocked jobs are left as they are.
+ */
+export function requeueBlockedJobs(sourcePath: string, errorPrefix: string): number {
+  return db.transaction((tx) => {
+    const jobs = tx
+      .select({
+        id: schema.syncJobs.id,
+        localPath: schema.syncJobs.localPath,
+        lastError: schema.syncJobs.lastError,
+      })
+      .from(schema.syncJobs)
+      .where(eq(schema.syncJobs.status, SyncJobStatus.BLOCKED))
+      .all()
+      .filter(
+        (job) =>
+          isLocalPathInside(job.localPath, sourcePath) &&
+          (job.lastError ?? '').startsWith(errorPrefix)
+      );
+    for (const job of jobs) {
+      tx.update(schema.syncJobs)
+        .set({
+          status: SyncJobStatus.PENDING,
+          retryAt: new Date(),
+          nRetries: 0,
+          finishedAt: null,
+        })
+        .where(
+          and(eq(schema.syncJobs.id, job.id), eq(schema.syncJobs.status, SyncJobStatus.BLOCKED))
+        )
+        .run();
+      logger.info(`Retrying blocked job ${job.id}: ${job.localPath}`);
+    }
+    return jobs.length;
+  });
 }
 
 /**

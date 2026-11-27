@@ -74,10 +74,24 @@ export function deleteChangeToken(localPath: string, dryRun: boolean, tx: Tx): v
  * Used when a directory is deleted.
  */
 export function deleteChangeTokensUnderPath(dirPath: string, tx: Tx): void {
+  for (const path of changeTokenPathsUnder(dirPath, tx)) {
+    tx.delete(fileState).where(eq(fileState.localPath, path)).run();
+  }
+}
+
+/**
+ * Stored paths strictly under a directory. LIKE only narrows the rows: its `_`/`%` wildcards
+ * and its ASCII case folding select a superset, which the exact prefix test then filters.
+ */
+function changeTokenPathsUnder(dirPath: string, tx: Tx): string[] {
   const pathPrefix = dirPath.endsWith('/') ? dirPath : `${dirPath}/`;
-  tx.delete(fileState)
+  return tx
+    .select({ localPath: fileState.localPath })
+    .from(fileState)
     .where(like(fileState.localPath, `${pathPrefix}%`))
-    .run();
+    .all()
+    .map((row) => row.localPath)
+    .filter((path) => path.startsWith(pathPrefix));
 }
 
 /**
@@ -107,18 +121,11 @@ export function updateChangeTokensUnderPath(
   tx: Tx
 ): void {
   if (dryRun) return;
-  const pathPrefix = oldDirPath.endsWith('/') ? oldDirPath : `${oldDirPath}/`;
-  const children = tx
-    .select()
-    .from(fileState)
-    .where(like(fileState.localPath, `${pathPrefix}%`))
-    .all();
-
-  for (const child of children) {
-    const newPath = newDirPath + child.localPath.slice(oldDirPath.length);
+  for (const childPath of changeTokenPathsUnder(oldDirPath, tx)) {
+    const newPath = newDirPath + childPath.slice(oldDirPath.length);
     tx.update(fileState)
       .set({ localPath: newPath, updatedAt: new Date() })
-      .where(eq(fileState.localPath, child.localPath))
+      .where(eq(fileState.localPath, childPath))
       .run();
   }
 }
