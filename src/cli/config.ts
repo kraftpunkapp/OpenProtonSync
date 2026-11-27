@@ -17,6 +17,7 @@ import { sendSignal } from '../signals.js';
 import { chownToEffectiveUser } from '../paths.js';
 import { validateGlob, clearRegexCache } from '../sync/exclusions.js';
 import { findOverlappingSyncDir, normalizeLocalRoot, normalizeRemoteRoot } from '../sync/paths.js';
+import { findRemoteRootConflict } from '../sync/syncMode.js';
 
 // ============================================================================
 // Base Config Command
@@ -462,6 +463,11 @@ function addSyncDir(sourcePath: string, remoteRoot: string, syncMode: SyncMode =
   }
 
   syncDirs.push({ source_path: sourcePath, remote_root: remoteRoot, sync_mode: syncMode });
+  const conflict = findRemoteRootConflict(syncDirs);
+  if (conflict) {
+    console.error(conflict);
+    process.exit(1);
+  }
   config.sync_dirs = syncDirs;
   saveConfigRaw(config);
   console.log(`Added sync directory: ${sourcePath} -> ${remoteRoot}`);

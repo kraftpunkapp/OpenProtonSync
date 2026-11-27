@@ -131,6 +131,62 @@ describe('add-only mappings in the dashboard', () => {
     expect(savedDirs().map((dir) => dir.sync_mode)).toEqual(['upload_add']);
   });
 
+  test('keeps add-only when the remote root changes and the mode is omitted', async () => {
+    await saveSettings([
+      { source_path: sourcePath, remote_root: '/Backup', sync_mode: 'upload_add' },
+    ]);
+
+    const response = await saveSettings([{ source_path: sourcePath, remote_root: '/Elsewhere' }]);
+
+    expect(response.status).toBe(200);
+    expect(savedDirs()).toEqual([
+      { source_path: sourcePath, remote_root: '/Elsewhere', sync_mode: 'upload_add' },
+    ]);
+  });
+
+  describe('overlapping Drive folders', () => {
+    async function prepare() {
+      await saveSettings([
+        { source_path: sourcePath, remote_root: '/Backup', sync_mode: 'upload_add' },
+      ]);
+      return { before: readFileSync(CONFIG_FILE, 'utf-8'), added: makeTempDir() };
+    }
+
+    test('saving the settings is refused and writes nothing', async () => {
+      const { before, added } = await prepare();
+
+      const response = await saveSettings([
+        ...savedDirs(),
+        { source_path: added, remote_root: '/', sync_mode: 'upload' },
+      ]);
+
+      expect(response.status).toBe(500);
+      const { error } = (await response.json()) as { error: string };
+      expect(error).toContain(`${sourcePath} -> /Backup`);
+      expect(error).toContain(`${added} -> /`);
+      expect(readFileSync(CONFIG_FILE, 'utf-8')).toBe(before);
+    });
+
+    test('adding a directory is refused and writes nothing', async () => {
+      const { before, added } = await prepare();
+
+      const response = await app.request('/api/add-directory', {
+        method: 'POST',
+        body: new URLSearchParams({
+          source_path: added,
+          remote_root: '/Backup/sub',
+          sync_mode: 'upload',
+        }),
+      });
+
+      expect(response.status).toBe(400);
+      const trigger = response.headers.get('HX-Trigger')!;
+      expect(trigger).toContain(`${sourcePath} -> /Backup`);
+      expect(trigger).toContain(`${added} -> /Backup/sub`);
+      expect(readFileSync(CONFIG_FILE, 'utf-8')).toBe(before);
+    });
+  });
+
   test('the browser script sends an unknown mode as is, and the server rejects it', async () => {
     await saveSettings([
       { source_path: sourcePath, remote_root: '/Backup', sync_mode: 'upload_add' },

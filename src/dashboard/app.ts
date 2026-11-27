@@ -35,7 +35,7 @@ import { storeCredentials } from '../keychain.js';
 import type { ApiError } from '../proton/types.js';
 import { findOverlappingSyncDir, normalizeLocalRoot, normalizeRemoteRoot } from '../sync/paths.js';
 import { ALWAYS_EXCLUDED_DIRECTORY_NAMES, validateGlob } from '../sync/exclusions.js';
-import { isSyncMode } from '../sync/syncMode.js';
+import { findRemoteRootConflict, isSyncMode } from '../sync/syncMode.js';
 import {
   WebAuthRateLimiter,
   accessTokenMatches,
@@ -1208,11 +1208,8 @@ function normalizeSyncDirs(syncDirs: Config['sync_dirs']): Config['sync_dirs'] {
     const sourcePath = normalizeLocalRoot(dir.source_path);
     const remoteRoot = normalizeRemoteRoot(dir.remote_root || '/');
     // An omitted mode keeps the saved one: it must never turn add-only into mirroring.
-    const existing = saved.find(
-      (entry) =>
-        normalizeLocalRoot(entry.source_path) === sourcePath &&
-        normalizeRemoteRoot(entry.remote_root || '/') === remoteRoot
-    );
+    // Sources cannot overlap, so the source alone identifies the mapping.
+    const existing = saved.find((entry) => normalizeLocalRoot(entry.source_path) === sourcePath);
     const syncMode = dir.sync_mode || existing?.sync_mode || 'upload';
     if (!isSyncMode(syncMode)) {
       throw new Error(`Invalid sync mode: ${String(syncMode)}`);
@@ -1233,6 +1230,9 @@ function normalizeSyncDirs(syncDirs: Config['sync_dirs']): Config['sync_dirs'] {
 
     normalized.push({ source_path: sourcePath, remote_root: remoteRoot, sync_mode: syncMode });
   }
+
+  const conflict = findRemoteRootConflict(normalized);
+  if (conflict) throw new Error(conflict);
 
   return normalized;
 }
@@ -1405,6 +1405,13 @@ app.post('/api/add-directory', async (c) => {
       remote_root: remoteRoot,
       sync_mode: syncModeInput,
     } as const;
+    const conflict = findRemoteRootConflict([...existingDirs, newDir]);
+    if (conflict) {
+      return c.html('', 400, {
+        'HX-Reswap': 'none',
+        'HX-Trigger': JSON.stringify({ showToast: { message: conflict, type: 'error' } }),
+      });
+    }
     const newConfig: Config = {
       ...defaultConfig,
       ...currentConfig,

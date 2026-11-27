@@ -62,6 +62,31 @@ describe('config sync-dir modes', () => {
     expect(savedConfig().sync_dirs).toEqual([]);
   });
 
+  test.each([
+    ['add-only first', { addOnly: true }, {}],
+    ['add-only second', {}, { addOnly: true }],
+  ])('--add refuses overlapping Drive folders (%s)', async (_label, first, second) => {
+    const errors = spyOn(console, 'error').mockImplementation(() => {});
+    const exit = spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('exit');
+    });
+    spies.push(errors, exit);
+    const existing = makeTempDir();
+    const added = makeTempDir();
+    await syncDirCommand({ add: existing, remote: '/Photos', ...first });
+    const before = readFileSync(CONFIG_FILE, 'utf-8');
+
+    await expect(syncDirCommand({ add: added, remote: '/Photos/2026', ...second })).rejects.toThrow(
+      'exit'
+    );
+
+    expect(exit).toHaveBeenCalledWith(1);
+    const message = String(errors.mock.calls[0]?.[0]);
+    expect(message).toContain(`${existing} -> /Photos`);
+    expect(message).toContain(`${added} -> /Photos/2026`);
+    expect(readFileSync(CONFIG_FILE, 'utf-8')).toBe(before);
+  });
+
   test('offers the three modes interactively, upload first', () => {
     expect(SYNC_MODE_CHOICES).toEqual([
       { name: 'Local → Drive', value: 'upload' },

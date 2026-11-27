@@ -18,7 +18,7 @@ import {
   normalizeLocalRoot,
   normalizeRemoteRoot,
 } from './sync/paths.js';
-import { isSyncMode } from './sync/syncMode.js';
+import { findRemoteRootConflict, isSyncMode } from './sync/syncMode.js';
 
 // ============================================================================
 // Types
@@ -260,6 +260,13 @@ function parseConfig(throwOnError: boolean): Config | null {
       }
 
       normalizedSyncDirs.push(dir);
+    }
+
+    const conflict = findRemoteRootConflict(normalizedSyncDirs);
+    if (conflict) {
+      if (throwOnError) throw new Error(conflict);
+      logger.error(conflict);
+      return null;
     }
 
     config.sync_dirs = normalizedSyncDirs;
