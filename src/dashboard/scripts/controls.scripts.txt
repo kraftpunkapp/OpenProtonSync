@@ -221,7 +221,8 @@
               onchange="updateSyncDir(${index}, 'sync_mode', this.value)"
               class="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white text-sm focus:outline-none focus:border-proton"
             >
-              <option value="upload" ${dir.sync_mode !== 'two_way' ? 'selected' : ''}>Local → Drive</option>
+              <option value="upload" ${!dir.sync_mode || dir.sync_mode === 'upload' ? 'selected' : ''}>Local → Drive</option>
+              <option value="upload_add" ${dir.sync_mode === 'upload_add' ? 'selected' : ''}>Local → Drive (add only)</option>
               <option value="two_way" ${dir.sync_mode === 'two_way' ? 'selected' : ''}>Two-way (beta)</option>
             </select>
           </div>
@@ -318,7 +319,7 @@
       sync_dirs: validDirs.map((d) => ({
         source_path: d.source_path.trim(),
         remote_root: d.remote_root?.trim() || '',
-        sync_mode: d.sync_mode === 'two_way' ? 'two_way' : 'upload',
+        sync_mode: d.sync_mode || 'upload',
       })),
       exclude_patterns: [
         ...savedExcludePatterns.filter(

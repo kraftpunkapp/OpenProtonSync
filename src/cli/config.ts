@@ -12,11 +12,12 @@ import {
   getConfig,
   defaultConfig,
 } from '../config.js';
-import type { Config, ExcludePattern, SyncDir, RemoteDeleteBehavior } from '../config.js';
+import type { Config, ExcludePattern, SyncDir, SyncMode, RemoteDeleteBehavior } from '../config.js';
 import { sendSignal } from '../signals.js';
 import { chownToEffectiveUser } from '../paths.js';
 import { validateGlob, clearRegexCache } from '../sync/exclusions.js';
 import { findOverlappingSyncDir, normalizeLocalRoot, normalizeRemoteRoot } from '../sync/paths.js';
+import { findRemoteRootConflict } from '../sync/syncMode.js';
 
 // ============================================================================
 // Base Config Command
@@ -369,13 +370,32 @@ interface SyncDirOptions {
   add?: string;
   remote?: string;
   twoWay?: boolean;
+  addOnly?: boolean;
   remove?: string;
 }
+
+/** Modes offered by the interactive prompt, the safe default first. */
+export const SYNC_MODE_CHOICES: { name: string; value: SyncMode }[] = [
+  { name: 'Local → Drive', value: 'upload' },
+  { name: 'Local → Drive, add only (never delete on Drive)', value: 'upload_add' },
+  { name: 'Two-way (beta)', value: 'two_way' },
+];
 
 /**
  * Manage sync directories
  */
 export async function syncDirCommand(options: SyncDirOptions): Promise<void> {
+  if (options.addOnly && options.twoWay) {
+    console.error('--add-only and --two-way cannot be used together');
+    process.exit(1);
+  }
+
+  // Without --add the flag would be ignored and the prompt would preselect the mirroring mode.
+  if (options.addOnly && !options.add) {
+    console.error('--add-only requires --add <path>');
+    process.exit(1);
+  }
+
   // Non-interactive: --list
   if (options.list) {
     listSyncDirs();
@@ -384,7 +404,8 @@ export async function syncDirCommand(options: SyncDirOptions): Promise<void> {
 
   // Non-interactive: --add
   if (options.add) {
-    addSyncDir(options.add, options.remote ?? '/', options.twoWay ? 'two_way' : 'upload');
+    const syncMode = options.twoWay ? 'two_way' : options.addOnly ? 'upload_add' : 'upload';
+    addSyncDir(options.add, options.remote ?? '/', syncMode);
     return;
   }
 
@@ -413,11 +434,7 @@ function listSyncDirs(): void {
   }
 }
 
-function addSyncDir(
-  sourcePath: string,
-  remoteRoot: string,
-  syncMode: 'upload' | 'two_way' = 'upload'
-): void {
+function addSyncDir(sourcePath: string, remoteRoot: string, syncMode: SyncMode = 'upload'): void {
   sourcePath = normalizeLocalRoot(sourcePath);
 
   // Validate source path exists
@@ -446,6 +463,11 @@ function addSyncDir(
   }
 
   syncDirs.push({ source_path: sourcePath, remote_root: remoteRoot, sync_mode: syncMode });
+  const conflict = findRemoteRootConflict(syncDirs);
+  if (conflict) {
+    console.error(conflict);
+    process.exit(1);
+  }
   config.sync_dirs = syncDirs;
   saveConfigRaw(config);
   console.log(`Added sync directory: ${sourcePath} -> ${remoteRoot}`);
@@ -516,12 +538,13 @@ async function syncDirInteractive(): Promise<void> {
         default: '/',
       });
 
-      const useTwoWay = await confirm({
-        message: 'Enable two-way sync beta for this mapping?',
-        default: false,
+      const syncMode = await select({
+        message: 'Sync mode for this mapping:',
+        choices: SYNC_MODE_CHOICES,
+        default: 'upload',
       });
 
-      addSyncDir(sourcePath, remoteRoot, useTwoWay ? 'two_way' : 'upload');
+      addSyncDir(sourcePath, remoteRoot, syncMode);
     }
 
     if (action === 'remove') {
