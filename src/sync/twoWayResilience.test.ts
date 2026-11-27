@@ -8,7 +8,12 @@ import type { Config } from '../config.js';
 import { FakeDriveClient } from '../test/fakeDrive.js';
 import { makeTempDir, resetDb, useConfig } from '../test/harness.js';
 import { getStoredEventId } from './eventCursor.js';
-import { startTwoWaySync, type TwoWayHandle, type TwoWayOptions } from './twoWay.js';
+import {
+  createTwoWayController,
+  startTwoWaySync,
+  type TwoWayHandle,
+  type TwoWayOptions,
+} from './twoWay.js';
 import {
   clearTwoWayError,
   listTwoWayErrors,
@@ -28,7 +33,9 @@ beforeEach(() => {
   resetDb();
 });
 
-afterEach(() => handles.forEach((handle) => handle.stop()));
+afterEach(async () => {
+  await Promise.all(handles.map((handle) => handle.stop()));
+});
 
 /** Two-way config with one mapping per remote root, and the local roots. */
 function configure(remoteRoots: string[]): { config: Config; sources: string[] } {
@@ -203,6 +210,116 @@ describe('two-way resilience', () => {
     await Bun.sleep(INTERVAL_MS);
 
     expect(listTwoWayErrors()).toEqual([]);
+  });
+});
+
+/** Hold every remote listing until released; counts the listings started. */
+function holdListings(): { release(): void; started(): number } {
+  const original = drive.iterateFolderChildren.bind(drive);
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let started = 0;
+  drive.iterateFolderChildren = async function* (folderUid: string) {
+    started++;
+    await gate;
+    yield* original(folderUid);
+  };
+  return { release, started: () => started };
+}
+
+/**
+ * Count the listings of one folder in progress, and the most seen at once. Each
+ * reconciliation lists the remote root of its mapping once, around its whole walk.
+ */
+function trackConcurrentListings(trackedUid: string): { maxActive(): number; calls(): number } {
+  const original = drive.iterateFolderChildren.bind(drive);
+  let active = 0;
+  let maxActive = 0;
+  let calls = 0;
+  drive.iterateFolderChildren = async function* (folderUid: string) {
+    if (folderUid !== trackedUid) {
+      yield* original(folderUid);
+      return;
+    }
+    calls++;
+    active++;
+    maxActive = Math.max(maxActive, active);
+    try {
+      await Bun.sleep(5);
+      yield* original(folderUid);
+    } finally {
+      active--;
+    }
+  };
+  return { maxActive: () => maxActive, calls: () => calls };
+}
+
+describe('two-way restarts', () => {
+  test('stop waits for the reconciliation in progress', async () => {
+    drive.putFile('/X/a.txt', 'a');
+    const { config, sources } = configure(['/X']);
+    const handle = await start(config, { intervalMs: INTERVAL_MS });
+    const listings = holdListings();
+    await waitFor(() => listings.started() > 0);
+
+    let stopped = false;
+    const stopping = handle.stop().then(() => (stopped = true));
+    await Bun.sleep(INTERVAL_MS);
+    expect(stopped).toBe(false);
+
+    listings.release();
+    await stopping;
+    const startedAtStop = listings.started();
+    await Bun.sleep(INTERVAL_MS * 3);
+    expect(listings.started()).toBe(startedAtStop);
+    expect(existsSync(join(sources[0], 'a.txt'))).toBe(true);
+    expect(listTwoWayErrors()).toEqual([]);
+  });
+
+  test('a restart never reconciles a folder twice at once', async () => {
+    drive.putFile('/X/a.txt', 'a');
+    const subUid = (await drive.getNode(drive.putFile('/X/sub/b.txt', 'b'))).parentUid;
+    const remoteRoot = subUid && (await drive.getNode(subUid)).parentUid;
+    const { config } = configure(['/X']);
+    if (!remoteRoot) throw new Error('No remote root');
+    const listings = trackConcurrentListings(remoteRoot);
+    const controller = createTwoWayController((current, signal) =>
+      startTwoWaySync(drive, current, false, { intervalMs: 1, signal })
+    );
+
+    await controller.restart(config);
+    for (let i = 0; i < 5; i++) {
+      await Bun.sleep(7);
+      void controller.restart(config);
+    }
+    await controller.restart(config);
+    await Bun.sleep(20);
+    await controller.shutdown();
+
+    expect(listings.calls()).toBeGreaterThan(5);
+    expect(listings.maxActive()).toBe(1);
+  });
+
+  test('shutdown during a restart stops the sync being started', async () => {
+    drive.putFile('/X/a.txt', 'a');
+    const { config } = configure(['/X']);
+    const controller = createTwoWayController((current, signal) =>
+      startTwoWaySync(drive, current, false, { intervalMs: INTERVAL_MS, signal })
+    );
+    await controller.restart(config);
+
+    const listings = holdListings();
+    const restarting = controller.restart(config);
+    await waitFor(() => listings.started() > 0);
+    const shuttingDown = controller.shutdown();
+    listings.release();
+    await Promise.all([restarting, shuttingDown]);
+
+    const startedAtShutdown = listings.started();
+    await Bun.sleep(INTERVAL_MS * 4);
+    expect(listings.started()).toBe(startedAtShutdown);
+    await controller.restart(config);
+    expect(listings.started()).toBe(startedAtShutdown);
   });
 });
 

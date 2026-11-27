@@ -4,6 +4,7 @@
  * Executes sync jobs: create/update/delete operations against Proton Drive.
  */
 
+import { existsSync } from 'fs';
 import { SyncEventType } from '../db/schema.js';
 import { db } from '../db/index.js';
 import { createNode } from '../proton/create.js';
@@ -30,6 +31,7 @@ import {
 import { storeFileState, deleteChangeToken, deleteChangeTokensUnderPath } from './fileState.js';
 import { isPathExcluded } from './exclusions.js';
 import { findSyncDirForJob } from './paths.js';
+import { forgetRemoteStatesUnder, isTwoWayDeleteSafe, recordUploadedBaseline } from './twoWay.js';
 
 // ============================================================================
 // Task Pool State (persistent across iterations)
@@ -194,6 +196,21 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
   try {
     switch (eventType) {
       case SyncEventType.DELETE: {
+        const twoWay = syncDir.sync_mode === 'two_way';
+        if (twoWay) {
+          // Deleted on one side, modified on the other: the modified version is kept.
+          const keepReason = existsSync(localPath)
+            ? 'present locally again'
+            : !(await isTwoWayDeleteSafe(client, syncDir, currentConfig, localPath, remotePath))
+              ? 'changed remotely or never synced'
+              : null;
+          if (keepReason) {
+            logger.warn(`[two-way beta] Remote delete skipped, ${keepReason}: ${remotePath}`);
+            db.transaction((tx) => discardJob(id, localPath, dryRun, tx));
+            return;
+          }
+        }
+
         const config = getConfig();
         const trashOnly = config.remote_delete_behavior === 'trash';
         const actionLabel = trashOnly ? 'Trashing' : 'Permanently deleting';
@@ -218,6 +235,7 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
             deleteChangeTokensUnderPath(localPath, tx);
             deleteNodeMappingsUnderPath(localPath, remotePath, tx);
           }
+          if (twoWay && !dryRun) forgetRemoteStatesUnder(syncDir.source_path, localPath, tx);
           markJobSynced(id, localPath, dryRun, tx);
         });
         return;
@@ -242,6 +260,17 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
           }
           markJobSynced(id, localPath, dryRun, tx);
         });
+        if (syncDir.sync_mode === 'two_way') {
+          await recordUploadedBaseline(
+            client,
+            syncDir,
+            localPath,
+            remotePath,
+            nodeUid,
+            contentSha1,
+            dryRun
+          );
+        }
         return;
       }
 
@@ -265,6 +294,17 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
           }
           markJobSynced(id, localPath, dryRun, tx);
         });
+        if (syncDir.sync_mode === 'two_way') {
+          await recordUploadedBaseline(
+            client,
+            syncDir,
+            localPath,
+            remotePath,
+            nodeUid,
+            null,
+            dryRun
+          );
+        }
 
         return;
       }

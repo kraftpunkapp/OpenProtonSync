@@ -56,7 +56,7 @@ import {
 } from './nodes.js';
 import { isPathExcluded } from './exclusions.js';
 import { buildRemotePath, normalizeLocalRoot } from './paths.js';
-import { startTwoWaySync, type TwoWayHandle } from './twoWay.js';
+import { createTwoWayController, startTwoWaySync } from './twoWay.js';
 import { isRemoteApplication } from './remoteEcho.js';
 import {
   JOB_IDLE_POLL_INTERVAL_MS,
@@ -321,14 +321,15 @@ export async function runOneShotSync(options: SyncOptions): Promise<void> {
   // Pull remote changes first so the local scan observes the new baseline and
   // does not echo downloaded files straight back as uploads.
   const twoWayHandle = await startTwoWaySync(client, config, dryRun, { subscribe: false });
-  twoWayHandle.stop();
+  await twoWayHandle.stop();
 
   // Query all changes and enqueue jobs
   const totalChanges = await queryAllChanges(config, (files) =>
     handleFileChangeBatch(files, config, dryRun)
   );
 
-  if (totalChanges === 0) {
+  // The two-way pass may have queued jobs too, such as the propagation of a local delete.
+  if (totalChanges === 0 && getPendingJobCount() === 0) {
     logger.info('No changes to sync');
     return;
   }
@@ -375,7 +376,10 @@ export async function runWatchMode(options: SyncOptions): Promise<void> {
 
   // Establish the remote baseline before the local startup scan. Downloaded
   // files are recorded in file_state, suppressing watcher echo uploads.
-  let twoWayHandle: TwoWayHandle = await startTwoWaySync(client, config, dryRun);
+  const twoWay = createTwoWayController((current, signal) =>
+    startTwoWaySync(client, current, dryRun, { signal })
+  );
+  await twoWay.restart(config);
 
   // Scan for changes that happened while we were offline
   logger.info('Checking for changes since last run...');
@@ -408,8 +412,8 @@ export async function runWatchMode(options: SyncOptions): Promise<void> {
         });
 
         await setupWatchSubscriptions(newConfig, createChangeHandler());
-        twoWayHandle.stop();
-        twoWayHandle = await startTwoWaySync(client, newConfig, dryRun);
+        // Waits for the reconciliation of the previous sync: never two on one folder.
+        await twoWay.restart(newConfig);
         logger.info('Checking configured directories in bounded batches...');
         const totalChanges = await queryAllChanges(newConfig, createChangeHandler());
         if (totalChanges > 0) logger.info(`Queued ${totalChanges} current changes`);
@@ -453,7 +457,16 @@ export async function runWatchMode(options: SyncOptions): Promise<void> {
 
   // Cleanup
   reconciliationHandle.stop();
-  twoWayHandle.stop();
+  // Also stops a sync that a config reload in progress is starting.
+  let shutdownTimer: ReturnType<typeof setTimeout> | undefined;
+  const twoWayStopped = await Promise.race([
+    twoWay.shutdown().then(() => true),
+    new Promise<false>((resolve) => {
+      shutdownTimer = setTimeout(() => resolve(false), SHUTDOWN_TIMEOUT_MS);
+    }),
+  ]);
+  clearTimeout(shutdownTimer);
+  if (!twoWayStopped) logger.warn('Shutdown timeout: two-way reconciliation abandoned');
   await processorHandle.stop();
 }
 

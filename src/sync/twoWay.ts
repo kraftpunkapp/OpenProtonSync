@@ -7,29 +7,35 @@
  */
 
 import { existsSync } from 'fs';
-import { mkdir, open, rename, rm, stat, utimes } from 'fs/promises';
+import { mkdir, open, readdir, rename, rm, rmdir, stat, utimes } from 'fs/promises';
 import { dirname, join, relative, resolve, sep } from 'path';
 import { and, eq } from 'drizzle-orm';
-import { db } from '../db/index.js';
-import { remoteSyncState } from '../db/schema.js';
+import { db, type Tx } from '../db/index.js';
+import { remoteSyncState, SyncEventType } from '../db/schema.js';
 import { logger } from '../logger.js';
 import type { Config, SyncDir } from '../config.js';
 import type { NodeData, ProtonDriveClient } from '../proton/types.js';
-import { traverseRemotePath } from '../proton/utils.js';
+import { findNodeByName, traverseRemotePath } from '../proton/utils.js';
 import { createEventCursorTracker, type MappingCursor } from './eventCursor.js';
 import { computeFileSha1, deleteChangeToken, getFileState, storeFileState } from './fileState.js';
 import { isPathExcluded } from './exclusions.js';
-import { isLocalPathInside, normalizeRemoteRoot } from './paths.js';
+import { buildRemotePath, isLocalPathInside, normalizeRemoteRoot } from './paths.js';
 import { deleteNodeMapping, setNodeMapping } from './nodes.js';
+import { enqueueJob } from './queue.js';
 import { markRemoteApplication } from './remoteEcho.js';
 import { clearTwoWayError, listTwoWayErrors, setTwoWayError } from './twoWayStatus.js';
 
 const REMOTE_RECONCILE_INTERVAL_MS = 15 * 60 * 1000;
+const RECONCILIATION_ABORTED = 'Reconciliation aborted: two-way sync stopped';
 
 type StoredRemoteState = typeof remoteSyncState.$inferSelect;
 
 export interface TwoWayHandle {
-  stop(): void;
+  /**
+   * Stop checking, and resolve once the reconciliations in progress have finished or aborted.
+   * Must not be awaited from inside a reconciliation.
+   */
+  stop(): Promise<void>;
 }
 
 export interface TwoWayOptions {
@@ -37,6 +43,8 @@ export interface TwoWayOptions {
   subscribe?: boolean;
   /** Delay between two periodic checks; overridden by tests. */
   intervalMs?: number;
+  /** Aborting it stops the sync, even before the handle is returned. */
+  signal?: AbortSignal;
 }
 
 export type TwoWayFileAction = 'baseline' | 'download' | 'conflict' | 'keep_local';
@@ -52,6 +60,34 @@ export function decideTwoWayFileAction(input: {
   if (input.remoteChanged && input.localChanged) return 'conflict';
   if (input.remoteChanged) return 'download';
   return 'keep_local';
+}
+
+export type MissingLocalAction = 'download' | 'propagate_local_delete';
+
+/** A file known to the last pass and missing locally was deleted locally, unless the remote changed. */
+export function decideMissingLocalAction(input: {
+  hasPrevious: boolean;
+  remoteChanged: boolean;
+}): MissingLocalAction {
+  return !input.hasPrevious || input.remoteChanged ? 'download' : 'propagate_local_delete';
+}
+
+export type RemoteGoneAction = 'recover' | 'keep_and_reupload';
+
+/** Deleted on one side and modified on the other: the modified version is kept. */
+export function decideRemoteGoneAction(input: { localModified: boolean }): RemoteGoneAction {
+  return input.localModified ? 'keep_and_reupload' : 'recover';
+}
+
+/** Same path once Unicode-normalized: macOS may return decomposed (NFD) names. */
+function samePath(a: string, b: string): boolean {
+  return a.normalize('NFC') === b.normalize('NFC');
+}
+
+function isSameOrInside(path: string, parent: string): boolean {
+  const normalized = path.normalize('NFC');
+  const normalizedParent = parent.normalize('NFC');
+  return normalized === normalizedParent || normalized.startsWith(`${normalizedParent}${sep}`);
 }
 
 function safeRelativePath(parts: string[]): string {
@@ -130,6 +166,154 @@ function forgetRemoteState(sourcePath: string, nodeUid: string, dryRun: boolean)
     .run();
 }
 
+/** Forget the baseline of a local path and of everything under it. */
+export function forgetRemoteStatesUnder(sourcePath: string, localPath: string, tx: Tx): void {
+  const states = tx
+    .select()
+    .from(remoteSyncState)
+    .where(eq(remoteSyncState.sourcePath, sourcePath))
+    .all();
+  for (const state of states) {
+    if (isSameOrInside(state.localPath, localPath)) {
+      tx.delete(remoteSyncState)
+        .where(
+          and(
+            eq(remoteSyncState.sourcePath, sourcePath),
+            eq(remoteSyncState.nodeUid, state.nodeUid)
+          )
+        )
+        .run();
+    }
+  }
+}
+
+/**
+ * Queue a job as the watcher does: its remote path spells names as on disk, so that it
+ * replaces the job the watcher queues for the same change.
+ */
+function queueJob(
+  syncDir: SyncDir,
+  eventType: SyncEventType,
+  localPath: string,
+  changeToken: string | null,
+  tx: Tx
+): void {
+  const remotePath = buildRemotePath(syncDir, localPath);
+  if (!remotePath) throw new Error(`Local path outside its sync root: ${localPath}`);
+  enqueueJob({ eventType, localPath, remotePath, changeToken }, false, tx);
+}
+
+/**
+ * Queue the propagation of a local delete. The processor checks again, just before
+ * trashing, that the remote node still matches the baseline.
+ */
+function queueLocalDelete(syncDir: SyncDir, localPath: string, dryRun: boolean): void {
+  logger.info(`[two-way beta] Local delete to propagate: ${localPath}`);
+  if (dryRun) return;
+  db.transaction((tx) => queueJob(syncDir, SyncEventType.DELETE, localPath, null, tx));
+}
+
+/**
+ * True when a remote node and its whole subtree are exactly what the last pass recorded at
+ * this local path: nothing new, edited, moved or excluded. Throws when a listing cannot be
+ * read. The UIDs checked are appended to `visited`.
+ */
+async function matchesBaseline(
+  client: ProtonDriveClient,
+  syncDir: SyncDir,
+  config: Config,
+  node: NodeData,
+  localPath: string,
+  states: Map<string, StoredRemoteState>,
+  visited: string[]
+): Promise<boolean> {
+  const state = states.get(node.uid);
+  if (!state || !samePath(state.localPath, localPath)) return false;
+  if (state.isDirectory !== (node.type === 'folder')) return false;
+  if (isPathExcluded(localPath, syncDir.source_path, config.exclude_patterns)) return false;
+  visited.push(node.uid);
+  if (node.type === 'file') return state.revisionUid === (node.activeRevision?.uid ?? null);
+  if (node.type !== 'folder') return false;
+
+  for await (const result of client.iterateFolderChildren(node.uid)) {
+    if (!result.ok || !result.value) {
+      throw new Error(`Could not read a remote node: ${String(result.error)}`);
+    }
+    const child = result.value;
+    let childPath: string;
+    try {
+      childPath = join(localPath, safeRelativePath([child.name]));
+    } catch {
+      return false;
+    }
+    if (!(await matchesBaseline(client, syncDir, config, child, childPath, states, visited))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether the propagation of the local delete of `localPath` may trash `remotePath`: only a
+ * remote node identical to the last pass may be trashed. A node never synced, edited, moved,
+ * or containing such a node is kept. True when nothing remains to trash.
+ */
+export async function isTwoWayDeleteSafe(
+  client: ProtonDriveClient,
+  syncDir: SyncDir,
+  config: Config,
+  localPath: string,
+  remotePath: string
+): Promise<boolean> {
+  if (!existsSync(syncDir.source_path)) return false;
+  const rootResult = await client.getMyFilesRootFolder();
+  if (!rootResult.ok || !rootResult.value) throw rootResult.error;
+  const parts = normalizeRemoteRoot(remotePath).split('/').filter(Boolean);
+  const name = parts.pop();
+  if (!name) return false;
+  const parentUid = await traverseRemotePath(client, rootResult.value.uid, parts);
+  if (!parentUid) return true;
+  const found = await findNodeByName(client, parentUid, name);
+  if (!found) return true;
+  const node = await client.getNode(found.uid);
+  return matchesBaseline(
+    client,
+    syncDir,
+    config,
+    node,
+    localPath,
+    getStates(syncDir.source_path),
+    []
+  );
+}
+
+/**
+ * Record what the processor just uploaded as the baseline, so that a local delete that
+ * follows can be propagated. Skipped when the remote node no longer holds that content.
+ */
+export async function recordUploadedBaseline(
+  client: ProtonDriveClient,
+  syncDir: SyncDir,
+  localPath: string,
+  remotePath: string,
+  nodeUid: string,
+  contentSha1: string | null,
+  dryRun: boolean
+): Promise<void> {
+  if (dryRun) return;
+  try {
+    const node = await client.getNode(nodeUid);
+    const remoteSha1 = node.activeRevision?.claimedDigests?.sha1?.toLowerCase();
+    const uploaded =
+      node.type === 'folder' ||
+      (node.type === 'file' && Boolean(contentSha1) && remoteSha1 === contentSha1?.toLowerCase());
+    if (uploaded) storeRemoteState(syncDir, node, localPath, remotePath, false);
+  } catch (error) {
+    // Without a baseline, the next pass compares contents: nothing is lost.
+    logger.debug(`[two-way beta] No baseline recorded for ${localPath}: ${errorMessage(error)}`);
+  }
+}
+
 function datedSafetyPath(syncDir: SyncDir, kind: 'conflicts' | 'recovery', localPath: string) {
   const relativePath = relative(syncDir.source_path, localPath);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -137,7 +321,9 @@ function datedSafetyPath(syncDir: SyncDir, kind: 'conflicts' | 'recovery', local
 }
 
 async function moveToRecovery(syncDir: SyncDir, localPath: string, dryRun: boolean): Promise<void> {
-  const recoveryPath = datedSafetyPath(syncDir, 'recovery', localPath);
+  let recoveryPath = datedSafetyPath(syncDir, 'recovery', localPath);
+  // Never merge into, or replace, what an earlier move of the same instant recovered.
+  if (existsSync(recoveryPath)) recoveryPath = `${recoveryPath}-${crypto.randomUUID()}`;
   logger.warn(`[two-way beta] Remote delete preserved locally: ${localPath} -> ${recoveryPath}`);
   if (dryRun || !existsSync(localPath)) return;
   markRemoteApplication(localPath);
@@ -227,6 +413,16 @@ async function reconcileFile(
     : true;
 
   if (!existsSync(localPath)) {
+    // A remote move or rename since the last pass is a remote change too.
+    const moved = Boolean(previous && !samePath(previous.localPath, localPath));
+    const action = decideMissingLocalAction({
+      hasPrevious: Boolean(previous),
+      remoteChanged: remoteChanged || moved,
+    });
+    if (action === 'propagate_local_delete') {
+      queueLocalDelete(syncDir, localPath, dryRun);
+      return;
+    }
     await downloadAtomic(client, node, localPath, syncDir, dryRun);
     await storeDownloadedFileBaseline(syncDir, node, localPath, remotePath, dryRun);
     return;
@@ -283,11 +479,131 @@ async function reconcileFile(
   storeRemoteState(syncDir, node, localPath, remotePath, dryRun);
 }
 
+/**
+ * Names of a local directory, to reuse the on-disk spelling of a remote name that differs
+ * only by Unicode normalization (the watcher and the stored state use the on-disk one).
+ */
+async function localNamesOf(directory: string): Promise<(remoteName: string) => string> {
+  let names: string[] = [];
+  try {
+    names = await readdir(directory);
+  } catch {
+    // Missing directory: remote names are used as they are.
+  }
+  const exact = new Set(names);
+  const normalized = new Map(names.map((name) => [name.normalize('NFC'), name]));
+  return (remoteName) =>
+    exact.has(remoteName)
+      ? remoteName
+      : (normalized.get(remoteName.normalize('NFC')) ?? remoteName);
+}
+
+/** True when a local folder still holds something that is not excluded. */
+async function holdsSyncedContent(
+  directory: string,
+  syncDir: SyncDir,
+  config: Config
+): Promise<boolean> {
+  const entries = await readdir(directory);
+  return entries.some(
+    (entry) => !isPathExcluded(join(directory, entry), syncDir.source_path, config.exclude_patterns)
+  );
+}
+
+function forgetLocalMapping(state: StoredRemoteState, dryRun: boolean): void {
+  if (dryRun) return;
+  db.transaction((tx) => {
+    deleteChangeToken(state.localPath, false, tx);
+    deleteNodeMapping(state.localPath, state.remotePath, false, tx);
+  });
+}
+
+/** A file known to the last pass is gone remotely: keep a local edit, recover the rest. */
+async function reconcileRemoteFileGone(
+  syncDir: SyncDir,
+  state: StoredRemoteState,
+  dryRun: boolean
+): Promise<void> {
+  const localStat = existsSync(state.localPath) ? await stat(state.localPath) : null;
+  let localModified = false;
+  if (localStat?.isFile()) {
+    const localSha1 = (await computeFileSha1(state.localPath))?.toLowerCase() ?? null;
+    localModified = !state.contentSha1 || localSha1 !== state.contentSha1.toLowerCase();
+  } else if (localStat) {
+    // Replaced by a folder: a local change.
+    localModified = true;
+  }
+
+  if (localStat && decideRemoteGoneAction({ localModified }) === 'keep_and_reupload') {
+    logger.warn(
+      `[two-way beta] Remote delete of a locally modified file, kept: ${state.localPath}`
+    );
+    forgetRemoteState(syncDir.source_path, state.nodeUid, dryRun);
+    if (!dryRun) {
+      db.transaction((tx) => {
+        deleteNodeMapping(state.localPath, state.remotePath, false, tx);
+        queueJob(
+          syncDir,
+          localStat.isFile() ? SyncEventType.CREATE_FILE : SyncEventType.CREATE_DIR,
+          state.localPath,
+          localStat.isFile() ? `${localStat.mtimeMs}:${localStat.size}` : null,
+          tx
+        );
+      });
+    }
+    return;
+  }
+
+  await moveToRecovery(syncDir, state.localPath, dryRun);
+  forgetLocalMapping(state, dryRun);
+  forgetRemoteState(syncDir.source_path, state.nodeUid, dryRun);
+}
+
+/**
+ * A folder known to the last pass is gone remotely. Its files were handled first: the folder
+ * is kept, and recreated remotely, when it still holds something; otherwise it is recovered.
+ */
+async function reconcileRemoteFolderGone(
+  syncDir: SyncDir,
+  config: Config,
+  state: StoredRemoteState,
+  dryRun: boolean
+): Promise<void> {
+  const localStat = existsSync(state.localPath) ? await stat(state.localPath) : null;
+  if (localStat?.isDirectory() && (await holdsSyncedContent(state.localPath, syncDir, config))) {
+    logger.warn(
+      `[two-way beta] Remote delete of a folder with local content, kept: ${state.localPath}`
+    );
+    forgetRemoteState(syncDir.source_path, state.nodeUid, dryRun);
+    if (!dryRun) {
+      db.transaction((tx) => {
+        deleteChangeToken(state.localPath, false, tx);
+        deleteNodeMapping(state.localPath, state.remotePath, false, tx);
+        queueJob(syncDir, SyncEventType.CREATE_DIR, state.localPath, null, tx);
+      });
+    }
+    return;
+  }
+
+  if (localStat?.isDirectory() && (await readdir(state.localPath)).length === 0) {
+    // Nothing to preserve; rmdir refuses a folder that is no longer empty.
+    if (!dryRun) {
+      markRemoteApplication(state.localPath);
+      await rmdir(state.localPath);
+    }
+  } else {
+    await moveToRecovery(syncDir, state.localPath, dryRun);
+  }
+  forgetLocalMapping(state, dryRun);
+  forgetRemoteState(syncDir.source_path, state.nodeUid, dryRun);
+}
+
 async function reconcileMapping(
   client: ProtonDriveClient,
   syncDir: SyncDir,
   config: Config,
-  dryRun: boolean
+  dryRun: boolean,
+  isStopped: () => boolean
 ): Promise<boolean> {
   const rootResult = await client.getMyFilesRootFolder();
   if (!rootResult.ok || !rootResult.value) throw rootResult.error;
@@ -299,10 +615,17 @@ async function reconcileMapping(
   }
 
   const previousStates = getStates(syncDir.source_path);
+  if (previousStates.size > 0 && !existsSync(syncDir.source_path)) {
+    // An unmounted volume or a moved folder, not the local delete of every file.
+    throw new Error(`Local folder is missing: ${syncDir.source_path}`);
+  }
   const seen = new Set<string>();
 
-  const walk = async (parentUid: string, parts: string[]): Promise<void> => {
+  const walk = async (parentUid: string, parts: string[], localParts: string[]): Promise<void> => {
+    const localNameFor = await localNamesOf(localPathFor(syncDir, localParts));
     for await (const result of client.iterateFolderChildren(parentUid)) {
+      // Abort between two nodes: the unseen nodes must not be taken for remote deletes.
+      if (isStopped()) throw new Error(RECONCILIATION_ABORTED);
       if (!result.ok || !result.value) {
         // Abort the complete pass: treating a partially unreadable listing as
         // authoritative could mistake unavailable nodes for remote deletes.
@@ -311,12 +634,14 @@ async function reconcileMapping(
       const node = result.value;
       seen.add(node.uid);
       const nodeParts = [...parts, node.name];
-      const localPath = localPathFor(syncDir, nodeParts);
+      safeRelativePath(nodeParts);
+      const nodeLocalParts = [...localParts, localNameFor(node.name)];
+      const localPath = localPathFor(syncDir, nodeLocalParts);
       const remotePath = remotePathFor(syncDir, nodeParts);
 
       if (isPathExcluded(localPath, syncDir.source_path, config.exclude_patterns)) {
         for (const state of previousStates.values()) {
-          if (state.localPath === localPath || state.localPath.startsWith(`${localPath}${sep}`)) {
+          if (isSameOrInside(state.localPath, localPath)) {
             seen.add(state.nodeUid);
           }
         }
@@ -324,7 +649,7 @@ async function reconcileMapping(
       }
 
       const previous = previousStates.get(node.uid);
-      if (previous && previous.localPath !== localPath) {
+      if (previous && !samePath(previous.localPath, localPath)) {
         if (existsSync(previous.localPath)) {
           markRemoteApplication(previous.localPath);
           markRemoteApplication(localPath);
@@ -345,6 +670,18 @@ async function reconcileMapping(
         }
       }
       if (node.type === 'folder') {
+        if (!existsSync(localPath) && previous) {
+          // Known folder missing locally: deleted locally, unless something inside it is
+          // new, changed or moved remotely. Then the folder is recreated around them.
+          const visited: string[] = [];
+          if (
+            await matchesBaseline(client, syncDir, config, node, localPath, previousStates, visited)
+          ) {
+            visited.forEach((uid) => seen.add(uid));
+            queueLocalDelete(syncDir, localPath, dryRun);
+            continue;
+          }
+        }
         if (existsSync(localPath) && !(await stat(localPath)).isDirectory()) {
           await moveToRecovery(syncDir, localPath, dryRun);
         }
@@ -358,25 +695,27 @@ async function reconcileMapping(
           );
         }
         storeRemoteState(syncDir, node, localPath, remotePath, dryRun);
-        await walk(node.uid, nodeParts);
+        await walk(node.uid, nodeParts, nodeLocalParts);
       } else if (node.type === 'file') {
         await reconcileFile(client, syncDir, node, localPath, remotePath, previous, dryRun);
       }
     }
   };
 
-  await walk(remoteRootUid, []);
+  await walk(remoteRootUid, [], []);
 
-  for (const state of previousStates.values()) {
-    if (!seen.has(state.nodeUid)) {
-      await moveToRecovery(syncDir, state.localPath, dryRun);
-      if (!dryRun) {
-        db.transaction((tx) => {
-          deleteChangeToken(state.localPath, false, tx);
-          deleteNodeMapping(state.localPath, state.remotePath, false, tx);
-        });
-      }
-      forgetRemoteState(syncDir.source_path, state.nodeUid, dryRun);
+  // Files first, so that a folder holding a kept file is kept; then the deepest folders.
+  const gone = [...previousStates.values()]
+    .filter((state) => !seen.has(state.nodeUid))
+    .sort(
+      (a, b) =>
+        Number(a.isDirectory) - Number(b.isDirectory) || b.localPath.length - a.localPath.length
+    );
+  for (const state of gone) {
+    if (state.isDirectory) {
+      await reconcileRemoteFolderGone(syncDir, config, state, dryRun);
+    } else {
+      await reconcileRemoteFileGone(syncDir, state, dryRun);
     }
   }
   return true;
@@ -390,14 +729,17 @@ export async function startTwoWaySync(
   client: ProtonDriveClient,
   config: Config,
   dryRun: boolean,
-  { subscribe = true, intervalMs = REMOTE_RECONCILE_INTERVAL_MS }: TwoWayOptions = {}
+  { subscribe = true, intervalMs = REMOTE_RECONCILE_INTERVAL_MS, signal }: TwoWayOptions = {}
 ): Promise<TwoWayHandle> {
   const subscriptions: Array<{ dispose(): void }> = [];
   const timers: Array<ReturnType<typeof setInterval>> = [];
   const scopeSchedules = new Map<string, Set<() => void>>();
   const cursors = createEventCursorTracker();
+  const chains: Array<() => Promise<void>> = [];
+  const eventTimers = new Set<ReturnType<typeof setTimeout>>();
   let allMappingsRegistered = true;
   let stopped = false;
+  const isStopped = () => stopped || Boolean(signal?.aborted);
 
   const mappings = config.sync_dirs.filter((dir) => dir.sync_mode === 'two_way');
   const mappedPaths = new Set(mappings.map((dir) => dir.source_path));
@@ -409,30 +751,43 @@ export async function startTwoWaySync(
     let chain = Promise.resolve();
     let eventTimer: ReturnType<typeof setTimeout> | null = null;
     let cursor: MappingCursor | null = null;
+    chains.push(() => chain);
     const run = () => {
       chain = chain
         .then(async () => {
-          if (stopped) return;
+          if (isStopped()) return;
           const succeeded = cursor?.beginRun();
-          if (!(await reconcileMapping(client, syncDir, config, dryRun))) return;
+          if (!(await reconcileMapping(client, syncDir, config, dryRun, isStopped))) return;
           succeeded?.();
           // A stopped sync may have been replaced: its outcome is outdated.
-          if (!stopped) clearTwoWayError(syncDir.source_path);
+          if (!isStopped()) clearTwoWayError(syncDir.source_path);
         })
         .catch((error: unknown) => {
+          // A stopped sync may have been replaced: its outcome is outdated.
+          if (isStopped()) {
+            logger.info(`[two-way beta] Reconciliation stopped for ${syncDir.source_path}`);
+            return;
+          }
           logger.error(
             `[two-way beta] Reconciliation failed for ${syncDir.source_path}: ${errorMessage(error)}`
           );
-          if (!stopped) setTwoWayError(syncDir.source_path, errorMessage(error));
+          setTwoWayError(syncDir.source_path, errorMessage(error));
         });
       return chain;
     };
     const scheduleRun = () => {
-      if (eventTimer) clearTimeout(eventTimer);
-      eventTimer = setTimeout(() => {
+      if (stopped) return;
+      if (eventTimer) {
+        clearTimeout(eventTimer);
+        eventTimers.delete(eventTimer);
+      }
+      const timer = setTimeout(() => {
+        eventTimers.delete(timer);
         eventTimer = null;
         void run();
       }, 1500);
+      eventTimer = timer;
+      eventTimers.add(timer);
     };
 
     /** Reconcile on the Drive events of the mapping. False when they cannot be followed. */
@@ -473,7 +828,10 @@ export async function startTwoWaySync(
     };
 
     await run();
-    if (stopped) break;
+    if (isStopped()) {
+      allMappingsRegistered = false;
+      break;
+    }
     // The SDK keeps polling after dispose(), which would keep a one-shot process alive.
     if (!subscribe) continue;
 
@@ -493,13 +851,67 @@ export async function startTwoWaySync(
   if (allMappingsRegistered && !dryRun) cursors.enable();
 
   return {
-    stop() {
+    async stop() {
       // The SDK's dispose() removes another listener when called a second time.
-      if (stopped) return;
-      stopped = true;
-      subscriptions.forEach((subscription) => subscription.dispose());
-      timers.forEach(clearInterval);
-      // Event timers are short lived; stopped prevents their run from doing work.
+      if (!stopped) {
+        stopped = true;
+        subscriptions.forEach((subscription) => subscription.dispose());
+        timers.forEach(clearInterval);
+        eventTimers.forEach(clearTimeout);
+        eventTimers.clear();
+      }
+      // A reconciliation in progress aborts at its next node; never run two on one folder.
+      await Promise.all(chains.map((current) => current()));
+    },
+  };
+}
+
+// ============================================================================
+// Restart and shutdown
+// ============================================================================
+
+export interface TwoWayController {
+  /** Replace the running two-way sync, once the previous one has fully stopped. */
+  restart(config: Config): Promise<void>;
+  /** Stop for good, including a sync that a restart in progress is starting. */
+  shutdown(): Promise<void>;
+}
+
+/**
+ * Serializes the restarts of the two-way sync (for example on a config reload), so that two
+ * reconciliations of the same folder never run at once, and so that a shutdown during a
+ * restart also stops the sync that restart was starting.
+ */
+export function createTwoWayController(
+  start: (config: Config, signal: AbortSignal) => Promise<TwoWayHandle>
+): TwoWayController {
+  const shutdownSignal = new AbortController();
+  let handle: TwoWayHandle | null = null;
+  let chain: Promise<void> = Promise.resolve();
+
+  return {
+    restart(config) {
+      const next = chain.then(async () => {
+        if (shutdownSignal.signal.aborted) return;
+        const previous = handle;
+        handle = null;
+        await previous?.stop();
+        if (shutdownSignal.signal.aborted) return;
+        const started = await start(config, shutdownSignal.signal);
+        if (shutdownSignal.signal.aborted) {
+          await started.stop();
+          return;
+        }
+        handle = started;
+      });
+      chain = next.catch(() => undefined);
+      return next;
+    },
+    async shutdown() {
+      shutdownSignal.abort();
+      await handle?.stop();
+      await chain;
+      await handle?.stop();
     },
   };
 }
