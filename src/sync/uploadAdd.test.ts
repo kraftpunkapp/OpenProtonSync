@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test';
 import chokidar from 'chokidar';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
@@ -173,6 +173,165 @@ describe.each(['trash', 'permanent'] as const)('upload_add (remote deletes: %s)'
     expect(after.uid).toBe(before.uid);
     expect(after.activeRevision!.uid).toBe(before.activeRevision!.uid);
     expect(drive.listPaths()).toEqual(['/Photos', '/Photos/a.jpg']);
+  });
+});
+
+describe('upload_add reuse of a name', () => {
+  // 2026-11-27 14:05:09 local time
+  const NOW = new Date(2026, 10, 27, 14, 5, 9);
+  const KEPT = '/Photos/a (kept 2026-11-27 140509).jpg';
+
+  beforeEach(() => {
+    configure('trash');
+    setSystemTime(NOW);
+  });
+  afterEach(() => setSystemTime());
+
+  test('a new file under a reused name keeps the old remote photo', async () => {
+    const path = write('a.jpg', 'old photo');
+    await sync();
+    const old = await remoteFile('/Photos/a.jpg');
+    rmSync(path);
+    await sync();
+
+    write('a.jpg', 'new photo');
+    await sync();
+
+    expect(drive.listPaths()).toEqual(['/Photos', KEPT, '/Photos/a.jpg']);
+    expect(drive.readFile(KEPT)).toBe('old photo');
+    expect(drive.readFile('/Photos/a.jpg')).toBe('new photo');
+    const kept = await remoteFile(KEPT);
+    expect(kept.uid).toBe(old.uid);
+    expect(kept.activeRevision!.uid).toBe(old.activeRevision!.uid);
+    expectNothingDeleted();
+  });
+
+  test('a first run against a populated Drive keeps a different remote file', async () => {
+    drive.putFile('/Photos/a.jpg', 'remote photo');
+    write('a.jpg', 'local photo');
+
+    await sync();
+
+    expect(drive.listPaths()).toEqual(['/Photos', KEPT, '/Photos/a.jpg']);
+    expect(drive.readFile(KEPT)).toBe('remote photo');
+    expect(drive.readFile('/Photos/a.jpg')).toBe('local photo');
+  });
+
+  test('a reused name inside a deleted then recreated folder keeps the old photo', async () => {
+    mkdirSync(join(source, 'trip'));
+    write('trip/a.jpg', 'old photo');
+    await sync();
+    rmSync(join(source, 'trip'), { recursive: true });
+    await sync();
+
+    mkdirSync(join(source, 'trip'));
+    write('trip/a.jpg', 'new photo');
+    await sync();
+
+    expect(drive.readFile('/Photos/trip/a (kept 2026-11-27 140509).jpg')).toBe('old photo');
+    expect(drive.readFile('/Photos/trip/a.jpg')).toBe('new photo');
+  });
+
+  test('the kept name never takes an existing one', async () => {
+    drive.putFile('/Photos/a.jpg', 'remote photo');
+    drive.putFile(KEPT, 'earlier kept photo');
+    write('a.jpg', 'local photo');
+
+    await sync();
+
+    expect(drive.readFile(KEPT)).toBe('earlier kept photo');
+    expect(drive.readFile('/Photos/a (kept 2026-11-27 140509 2).jpg')).toBe('remote photo');
+    expect(drive.readFile('/Photos/a.jpg')).toBe('local photo');
+  });
+
+  test('a file without extension keeps its name readable', async () => {
+    drive.putFile('/Photos/notes', 'remote notes');
+    write('notes', 'local notes');
+
+    await sync();
+
+    expect(drive.readFile('/Photos/notes (kept 2026-11-27 140509)')).toBe('remote notes');
+    expect(drive.readFile('/Photos/notes')).toBe('local notes');
+  });
+
+  test('nothing is uploaded when the rename fails', async () => {
+    drive.putFile('/Photos/a.jpg', 'remote photo');
+    write('a.jpg', 'local photo');
+    const rename = spyOn(drive, 'renameNode').mockResolvedValue({
+      ok: false,
+      error: new Error('rename refused'),
+    });
+    try {
+      await sync();
+    } finally {
+      rename.mockRestore();
+    }
+
+    expect(drive.listPaths()).toEqual(['/Photos', '/Photos/a.jpg']);
+    expect(drive.readFile('/Photos/a.jpg')).toBe('remote photo');
+    const jobs = db.select().from(schema.syncJobs).all();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]!.lastError).toContain('rename refused');
+  });
+
+  test('a retry after a failed upload does not rename twice', async () => {
+    drive.putFile('/Photos/a.jpg', 'remote photo');
+    write('a.jpg', 'local photo');
+    const upload = spyOn(drive, 'getFileUploader').mockRejectedValueOnce(new Error('offline'));
+    try {
+      await sync();
+    } finally {
+      upload.mockRestore();
+    }
+    expect(drive.listPaths()).toEqual(['/Photos', KEPT]);
+
+    // The retry: the same job runs again.
+    db.update(schema.syncJobs)
+      .set({ retryAt: new Date(0) })
+      .run();
+    await drainQueue(drive, false);
+
+    expect(drive.listPaths()).toEqual(['/Photos', KEPT, '/Photos/a.jpg']);
+    expect(drive.readFile(KEPT)).toBe('remote photo');
+    expect(drive.readFile('/Photos/a.jpg')).toBe('local photo');
+  });
+
+  test('a known modification queued as a create still makes a revision', async () => {
+    write('a.jpg', 'photo');
+    await sync();
+    const before = await remoteFile('/Photos/a.jpg');
+
+    // An atomic save may reach the queue as a create of a known file.
+    const path = write('a.jpg', 'retouched photo');
+    db.transaction((tx) =>
+      enqueueJob(
+        {
+          eventType: SyncEventType.CREATE_FILE,
+          localPath: path,
+          remotePath: '/Photos/a.jpg',
+          changeToken: 'atomic-save',
+        },
+        false,
+        tx
+      )
+    );
+    await drainQueue(drive, false);
+
+    expect(drive.listPaths()).toEqual(['/Photos', '/Photos/a.jpg']);
+    const after = await remoteFile('/Photos/a.jpg');
+    expect(after.uid).toBe(before.uid);
+    expect(drive.readFile('/Photos/a.jpg')).toBe('retouched photo');
+  });
+
+  test('upload mode still uploads a revision over a different remote file', async () => {
+    configure('trash', 'upload');
+    drive.putFile('/Photos/a.jpg', 'remote photo');
+    write('a.jpg', 'local photo');
+
+    await sync();
+
+    expect(drive.listPaths()).toEqual(['/Photos', '/Photos/a.jpg']);
+    expect(drive.readFile('/Photos/a.jpg')).toBe('local photo');
   });
 });
 
