@@ -320,7 +320,7 @@ export async function runOneShotSync(options: SyncOptions): Promise<void> {
 
   // Pull remote changes first so the local scan observes the new baseline and
   // does not echo downloaded files straight back as uploads.
-  const twoWayHandle = await startTwoWaySync(client, config, dryRun);
+  const twoWayHandle = await startTwoWaySync(client, config, dryRun, { subscribe: false });
   twoWayHandle.stop();
 
   // Query all changes and enqueue jobs

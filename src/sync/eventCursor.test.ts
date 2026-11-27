@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync } from 'fs';
 import { join } from 'path';
 
 import type { DriveEvent } from '../proton/types.js';
 import { FakeDriveClient } from '../test/fakeDrive.js';
 import { makeTempDir, resetDb, useConfig } from '../test/harness.js';
+import { runOneShotSync } from './engine.js';
 import { dbLatestEventIdProvider, getStoredEventId, storeEventId } from './eventCursor.js';
 import { startTwoWaySync, type TwoWayHandle } from './twoWay.js';
 
@@ -211,4 +212,57 @@ describe('two-way event cursor', () => {
     },
     TEST_TIMEOUT_MS
   );
+});
+
+/** Count the subscriptions made on the fake drive and the disposals of each. */
+function trackSubscriptions(): { disposals: number }[] {
+  const original = drive.subscribeToTreeEvents.bind(drive);
+  const subscriptions: { disposals: number }[] = [];
+  drive.subscribeToTreeEvents = async (scopeId, callback) => {
+    const subscription = await original(scopeId, callback);
+    const tracked = { disposals: 0 };
+    subscriptions.push(tracked);
+    return {
+      dispose: () => {
+        tracked.disposals++;
+        subscription.dispose();
+      },
+    };
+  };
+  return subscriptions;
+}
+
+describe('two-way subscriptions lifecycle', () => {
+  test('one-shot sync never subscribes, starts no timer and keeps the stored cursor', async () => {
+    drive.putFile('/Sync/a.txt', 'a');
+    const source = makeTempDir();
+    const config = useConfig({
+      sync_dirs: [{ source_path: source, remote_root: '/Sync', sync_mode: 'two_way' }],
+    });
+    storeEventId(drive.treeEventScopeId, 'e1');
+    const subscriptions = trackSubscriptions();
+    const intervals = spyOn(globalThis, 'setInterval');
+
+    try {
+      await runOneShotSync({ config, client: drive, dryRun: false, watch: false });
+
+      expect(existsSync(join(source, 'a.txt'))).toBe(true);
+      expect(subscriptions).toHaveLength(0);
+      expect(intervals.mock.calls.filter(([, delay]) => delay === 15 * 60 * 1000)).toEqual([]);
+      expect(stored()).toBe('e1');
+    } finally {
+      intervals.mockRestore();
+    }
+  });
+
+  test('disposes each subscription once when stopped twice', async () => {
+    drive.putFile('/Sync/a.txt', 'a');
+    const subscriptions = trackSubscriptions();
+    await start(['/Sync']);
+
+    handle?.stop();
+    handle?.stop();
+
+    expect(subscriptions).toEqual([{ disposals: 1 }]);
+  });
 });

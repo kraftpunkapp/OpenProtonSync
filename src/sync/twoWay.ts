@@ -31,6 +31,11 @@ export interface TwoWayHandle {
   stop(): void;
 }
 
+export interface TwoWayOptions {
+  /** False for a one-shot pass: reconcile once, without event subscription or periodic timer. */
+  subscribe?: boolean;
+}
+
 export type TwoWayFileAction = 'baseline' | 'download' | 'conflict' | 'keep_local';
 
 export function decideTwoWayFileAction(input: {
@@ -377,7 +382,8 @@ async function reconcileMapping(
 export async function startTwoWaySync(
   client: ProtonDriveClient,
   config: Config,
-  dryRun: boolean
+  dryRun: boolean,
+  { subscribe = true }: TwoWayOptions = {}
 ): Promise<TwoWayHandle> {
   const subscriptions: Array<{ dispose(): void }> = [];
   const timers: Array<ReturnType<typeof setInterval>> = [];
@@ -414,6 +420,8 @@ export async function startTwoWaySync(
 
     await run();
     if (stopped) break;
+    // The SDK keeps polling after dispose(), which would keep a one-shot process alive.
+    if (!subscribe) continue;
 
     const rootResult = await client.getMyFilesRootFolder();
     if (!rootResult.ok || !rootResult.value) {
@@ -458,6 +466,8 @@ export async function startTwoWaySync(
 
   return {
     stop() {
+      // The SDK's dispose() removes another listener when called a second time.
+      if (stopped) return;
       stopped = true;
       subscriptions.forEach((subscription) => subscription.dispose());
       timers.forEach(clearInterval);
