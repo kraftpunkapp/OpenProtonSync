@@ -18,6 +18,7 @@ import {
   normalizeLocalRoot,
   normalizeRemoteRoot,
 } from './sync/paths.js';
+import { isSyncMode } from './sync/syncMode.js';
 
 // ============================================================================
 // Types
@@ -26,11 +27,16 @@ import {
 export interface SyncDir {
   source_path: string;
   remote_root: string;
-  /** Upload-only is the safe default; two_way also applies remote changes locally. */
+  /**
+   * Upload-only is the safe default; upload_add never deletes on Drive; two_way also applies
+   * remote changes locally.
+   */
   sync_mode?: SyncMode;
 }
 
-export type SyncMode = 'upload' | 'two_way';
+export type SyncMode = 'upload' | 'upload_add' | 'two_way';
+
+export const SYNC_MODES: readonly SyncMode[] = ['upload', 'upload_add', 'two_way'];
 
 export interface ExcludePattern {
   path: string; // "/" for global (all sync dirs), or absolute path
@@ -227,7 +233,7 @@ function parseConfig(throwOnError: boolean): Config | null {
       dir.source_path = normalizeLocalRoot(dir.source_path);
       dir.remote_root = normalizeRemoteRoot(dir.remote_root || '/');
       dir.sync_mode = dir.sync_mode || 'upload';
-      if (dir.sync_mode !== 'upload' && dir.sync_mode !== 'two_way') {
+      if (!isSyncMode(dir.sync_mode)) {
         const msg = `Invalid sync mode for ${dir.source_path}: ${String(dir.sync_mode)}`;
         if (throwOnError) throw new Error(msg);
         logger.error(msg);

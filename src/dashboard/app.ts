@@ -35,6 +35,7 @@ import { storeCredentials } from '../keychain.js';
 import type { ApiError } from '../proton/types.js';
 import { findOverlappingSyncDir, normalizeLocalRoot, normalizeRemoteRoot } from '../sync/paths.js';
 import { ALWAYS_EXCLUDED_DIRECTORY_NAMES, validateGlob } from '../sync/exclusions.js';
+import { isSyncMode } from '../sync/syncMode.js';
 import {
   WebAuthRateLimiter,
   accessTokenMatches,
@@ -54,7 +55,7 @@ import {
   sendToParent,
   parseMessage,
 } from './ipc.js';
-import type { Config } from '../config.js';
+import type { Config, SyncMode } from '../config.js';
 
 /** Maximum number of items to display in each queue (for DOM performance) */
 const QUEUE_DISPLAY_LIMIT = 100;
@@ -528,7 +529,8 @@ function renderSyncDirsHtml(
               onchange="updateSyncDir(${index}, 'sync_mode', this.value)"
               class="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white text-sm focus:outline-none focus:border-proton"
             >
-              <option value="upload" ${dir.sync_mode !== 'two_way' ? 'selected' : ''}>Local → Drive</option>
+              <option value="upload" ${!dir.sync_mode || dir.sync_mode === 'upload' ? 'selected' : ''}>Local → Drive</option>
+              <option value="upload_add" ${dir.sync_mode === 'upload_add' ? 'selected' : ''}>Local → Drive (add only)</option>
               <option value="two_way" ${dir.sync_mode === 'two_way' ? 'selected' : ''}>Two-way (beta)</option>
             </select>
           </div>
@@ -580,6 +582,12 @@ function renderWelcomeModal(): string {
   return WelcomeModal({})!.toString();
 }
 
+/** Icon showing the direction of a mapping. */
+function syncModeIcon(mode: SyncMode | undefined): string {
+  if (mode === 'two_way') return 'arrow-left-right';
+  return mode === 'upload_add' ? 'arrow-up' : 'arrow-right';
+}
+
 /** Render config info HTML */
 function renderConfigInfo(config: Config | null): string {
   if (!config) return '';
@@ -596,7 +604,7 @@ function renderConfigInfo(config: Config | null): string {
         <span class="font-mono text-xs text-gray-300">${escapeHtml(dir.source_path)}</span>
       </div>
       
-      ${icon(dir.sync_mode === 'two_way' ? 'arrow-left-right' : 'arrow-right', 'w-3 h-3 text-gray-600 shrink-0')}
+      ${icon(syncModeIcon(dir.sync_mode), 'w-3 h-3 text-gray-600 shrink-0')}
 
       <div class="flex items-center gap-2">
         ${icon('cloud', 'w-3.5 h-3.5 text-indigo-400 shrink-0')}
@@ -657,7 +665,7 @@ export function renderFragment(key: FragmentKey, s: DashboardSnapshot): string {
 // Hono App
 // ============================================================================
 
-const app = new Hono();
+export const app = new Hono();
 let isDryRun = false;
 
 function hashDashboardPassword(password: string): string {
@@ -1193,7 +1201,7 @@ function normalizeSyncDirs(syncDirs: Config['sync_dirs']): Config['sync_dirs'] {
     const sourcePath = normalizeLocalRoot(dir.source_path);
     const remoteRoot = normalizeRemoteRoot(dir.remote_root || '/');
     const syncMode = dir.sync_mode || 'upload';
-    if (syncMode !== 'upload' && syncMode !== 'two_way') {
+    if (!isSyncMode(syncMode)) {
       throw new Error(`Invalid sync mode: ${String(syncMode)}`);
     }
 
@@ -1339,7 +1347,7 @@ app.post('/api/add-directory', async (c) => {
 
     const sourcePath = normalizeLocalRoot(sourcePathInput);
     const remoteRoot = normalizeRemoteRoot(remoteRootInput);
-    if (syncModeInput !== 'upload' && syncModeInput !== 'two_way') {
+    if (!isSyncMode(syncModeInput)) {
       throw new Error(`Invalid sync mode: ${syncModeInput}`);
     }
     for (const glob of excludeGlobs) {

@@ -62,6 +62,7 @@ export const AddDirectoryModal: FC = () => {
               class="w-full px-3 py-2 bg-gray-900 border border-gray-600 rounded-lg text-white text-sm focus:outline-none focus:border-proton"
             >
               <option value="upload">Local → Drive (recommended)</option>
+              <option value="upload_add">Local → Drive (add only)</option>
               <option value="two_way">Two-way sync (beta)</option>
             </select>
             <p class="mt-2 text-xs text-amber-300/90">

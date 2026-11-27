@@ -1,0 +1,114 @@
+import { beforeAll, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'fs';
+
+import { CONFIG_FILE, type Config, type SyncDir } from '../config.js';
+import { makeTempDir, resetDb, useConfig } from '../test/harness.js';
+import { app, FRAG, renderFragment, snapshot } from './app.js';
+import { AddDirectoryModal } from './views/fragments/AddDirectoryModal.js';
+
+const SELECTED_ADD_ONLY =
+  /<option value="upload_add" selected>\s*Local → Drive \(add only\)\s*<\/option>/;
+
+function savedDirs(): SyncDir[] {
+  return (JSON.parse(readFileSync(CONFIG_FILE, 'utf-8')) as Config).sync_dirs;
+}
+
+/** Run the script served with the controls page against a minimal fake DOM. */
+async function saveFromBrowser(page: string): Promise<{ posted: SyncDir[]; list: string }> {
+  const script = /<script>(\s*let syncDirs = [\s\S]*?)<\/script>/.exec(page)![1];
+  const elements = new Map<string, Record<string, unknown>>();
+  const element = (): Record<string, unknown> => ({
+    value: '',
+    innerHTML: '',
+    addEventListener: () => {},
+    classList: { add: () => {}, remove: () => {} },
+  });
+  const document = {
+    body: element(),
+    getElementById: (id: string) => {
+      if (!elements.has(id)) elements.set(id, element());
+      return elements.get(id);
+    },
+    createElement: () => ({
+      innerHTML: '',
+      set textContent(value: string) {
+        this.innerHTML = value;
+      },
+    }),
+  };
+  let posted: SyncDir[] = [];
+  const fetch = async (url: string, init?: { body?: string }) => {
+    if (url !== '/api/config') return { json: async () => ({ enabled: false }) };
+    const body = JSON.parse(init!.body!) as Config;
+    posted = body.sync_dirs;
+    return { json: async () => ({ success: true, config: body }) };
+  };
+  const load = new Function('document', 'fetch', 'showToast', `${script}\nreturn saveConfig;`);
+  const saveConfig = load(document, fetch, () => {}) as () => Promise<void>;
+  await saveConfig();
+  return { posted, list: elements.get('sync-dirs-list')!.innerHTML as string };
+}
+
+describe('add-only mappings in the dashboard', () => {
+  let sourcePath: string;
+
+  beforeAll(() => {
+    useConfig({});
+    resetDb();
+    sourcePath = makeTempDir();
+  });
+
+  test('the add-directory modal offers add-only', () => {
+    const html = AddDirectoryModal({})!.toString();
+
+    expect(html).toContain('<option value="upload_add">Local → Drive (add only)</option>');
+  });
+
+  test('keeps the add-only mode of a mapping added from the modal', async () => {
+    const response = await app.request('/api/add-directory', {
+      method: 'POST',
+      body: new URLSearchParams({
+        source_path: sourcePath,
+        remote_root: '/Backup',
+        sync_mode: 'upload_add',
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toMatch(SELECTED_ADD_ONLY);
+    expect(savedDirs().map((dir) => dir.sync_mode)).toEqual(['upload_add']);
+  });
+
+  test('still selects add-only after reloading the controls page', async () => {
+    const page = await (await app.request('/controls')).text();
+
+    expect(page).toMatch(SELECTED_ADD_ONLY);
+  });
+
+  test('the browser script renders and saves add-only unchanged', async () => {
+    const page = await (await app.request('/controls')).text();
+
+    const { posted, list } = await saveFromBrowser(page);
+
+    expect(posted.map((dir) => dir.sync_mode)).toEqual(['upload_add']);
+    expect(list).toMatch(SELECTED_ADD_ONLY);
+  });
+
+  test('accepts add-only when saving the settings', async () => {
+    const response = await app.request('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sync_dirs: savedDirs() }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(savedDirs().map((dir) => dir.sync_mode)).toEqual(['upload_add']);
+  });
+
+  test('shows add-only mappings with an upward arrow', () => {
+    const html = renderFragment(FRAG.configInfo, snapshot());
+
+    expect(html).toContain('lucide-arrow-up"');
+    expect(html).not.toContain('lucide-arrow-right');
+  });
+});

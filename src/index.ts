@@ -99,6 +99,7 @@ configCmd
   .option('--add <path>', 'Add sync directory')
   .option('--remote <remote>', 'Remote root for --add (default: /)')
   .option('--two-way', 'Enable two-way beta for the new mapping')
+  .option('--add-only', 'Add-only: never delete on Drive')
   .option('--remove <path>', 'Remove sync directory')
   .action(syncDirCommand);
 
