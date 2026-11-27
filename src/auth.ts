@@ -85,10 +85,14 @@ export interface Session {
   passwordMode?: PasswordMode;
 }
 
-interface User {
+export interface User {
   ID: string;
   Name: string;
   Keys?: UserKey[];
+  UsedSpace?: number;
+  MaxSpace?: number;
+  UsedDriveSpace?: number;
+  MaxDriveSpace?: number;
 }
 
 interface UserKey {
@@ -684,6 +688,11 @@ export class ProtonAuth {
   private pendingAuthResponse: AuthResponse | null = null;
   /** Singleton promise to prevent concurrent refresh calls from invalidating tokens */
   private refreshPromise: Promise<Session> | null = null;
+  /**
+   * Refreshes the tokens and stores them. Refresh tokens are single-use: a caller of `fetchUser`
+   * must set it, or a refresh would leave the stored credentials unusable.
+   */
+  onTokenRefresh?: () => Promise<void>;
 
   /**
    * Make an API request with automatic token refresh on 401
@@ -704,12 +713,23 @@ export class ProtonAuth {
       // Handle expired access token (401) - try to refresh and retry
       if (apiError.status === 401 && this.session?.RefreshToken) {
         logger.info('Access token expired, attempting refresh...');
-        await this.refreshToken();
+        await (this.onTokenRefresh ? this.onTokenRefresh() : this.refreshToken());
         // Retry with new token
         return await apiRequest<T>(method, endpoint, data, this.session);
       }
       throw error;
     }
+  }
+
+  /**
+   * Read the user information
+   */
+  async fetchUser(): Promise<User> {
+    const response = await this.apiRequestWithRefresh<ApiResponse & { User: User }>(
+      'GET',
+      'core/v4/users'
+    );
+    return response.User;
   }
 
   /**

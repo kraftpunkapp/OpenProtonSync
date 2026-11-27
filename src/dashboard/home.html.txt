@@ -4,6 +4,8 @@
     {{TWO_WAY_ERRORS_CONTENT}}
   </div>
 
+  <div id="storage-bar" sse-swap="storage-bar" hx-swap="innerHTML">{{STORAGE_BAR_CONTENT}}</div>
+
   <section
     class="relative overflow-hidden rounded-3xl border border-violet-300/15 bg-gradient-to-br from-violet-500/15 via-slate-900/95 to-cyan-400/5 p-6 shadow-2xl shadow-black/20 sm:p-8"
   >

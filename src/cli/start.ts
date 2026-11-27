@@ -21,8 +21,19 @@ import {
   clearFlag,
   isStartupReady,
 } from '../flags.js';
-import { getStoredCredentials, createClientFromTokens, type ProtonDriveClient } from './auth.js';
-import { startDashboard, stopDashboard, sendStatusToDashboard } from '../dashboard/server.js';
+import {
+  getStoredCredentials,
+  createClientFromTokens,
+  type ProtonDriveClient,
+  type UserReader,
+} from './auth.js';
+import { startQuotaMonitor, type QuotaMonitor } from '../proton/quota.js';
+import {
+  startDashboard,
+  stopDashboard,
+  sendStatusToDashboard,
+  sendQuotaToDashboard,
+} from '../dashboard/server.js';
 import {
   isServiceInstalled,
   loadSyncService,
@@ -55,6 +66,7 @@ interface StartOptions {
 const NETWORK_DELAYS = [1, 4, 16, 64, 256];
 const RATE_LIMIT_DELAYS = [32, 128, 512, 512, 512];
 const DOCKER_AUTH_RETRY_DELAY_MS = 60_000;
+const QUOTA_STOP_TIMEOUT_MS = 2_000;
 
 /**
  * Authenticate using stored tokens with retry and exponential backoff.
@@ -63,7 +75,8 @@ const DOCKER_AUTH_RETRY_DELAY_MS = 60_000;
  */
 async function authenticateWithStatus(
   sdkDebug = false,
-  announceAttempt = true
+  announceAttempt = true,
+  onUserReader?: (readUser: UserReader) => void
 ): Promise<ProtonDriveClient> {
   const storedCreds = await getStoredCredentials();
   if (!storedCreds) {
@@ -88,7 +101,7 @@ async function authenticateWithStatus(
     sendStatusToDashboard({ auth: { status: 'authenticating' } });
 
     try {
-      const client = await createClientFromTokens(storedCreds, sdkDebug);
+      const client = await createClientFromTokens(storedCreds, sdkDebug, onUserReader);
       sendStatusToDashboard({ auth: { status: 'authenticated', username: storedCreds.username } });
       logger.info(`Authenticated as ${storedCreds.username}.`);
       return client;
@@ -111,12 +124,15 @@ async function authenticateWithStatus(
 }
 
 /** Keep a Docker dashboard alive while waiting for `openprotonsync auth`. */
-async function authenticateForRuntime(sdkDebug = false): Promise<ProtonDriveClient> {
+async function authenticateForRuntime(
+  sdkDebug = false,
+  onUserReader?: (readUser: UserReader) => void
+): Promise<ProtonDriveClient> {
   let waitingLogged = false;
 
   while (true) {
     try {
-      return await authenticateWithStatus(sdkDebug, !waitingLogged);
+      return await authenticateWithStatus(sdkDebug, !waitingLogged, onUserReader);
     } catch (error) {
       if (!isDocker()) throw error;
 
@@ -279,10 +295,22 @@ export async function startCommand(options: StartOptions): Promise<void> {
   watchConfig();
 
   // Set up cleanup handler
+  let quotaMonitor: QuotaMonitor | null = null;
   let cleanupPromise: Promise<void> | null = null;
   const cleanup = (): Promise<void> => {
     cleanupPromise ??= (async () => {
       await closeWatcher();
+      // A token refresh in progress must be stored before the process exits.
+      if (quotaMonitor) {
+        let quotaTimer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          quotaMonitor.stop(),
+          new Promise<void>((resolve) => {
+            quotaTimer = setTimeout(resolve, QUOTA_STOP_TIMEOUT_MS);
+          }),
+        ]);
+        clearTimeout(quotaTimer);
+      }
       await stopDashboard();
       stopSignalListener();
       releaseRunLock();
@@ -363,8 +391,9 @@ export async function startCommand(options: StartOptions): Promise<void> {
   // Authenticate with Proton
   const sdkDebug = options.sdkDebug;
   let client;
+  let readUser: UserReader | undefined;
   try {
-    client = await authenticateForRuntime(sdkDebug);
+    client = await authenticateForRuntime(sdkDebug, (reader) => (readUser = reader));
   } catch (error) {
     logger.error(
       `Authentication failed: ${error instanceof Error ? error.message : String(error)}`
@@ -375,6 +404,9 @@ export async function startCommand(options: StartOptions): Promise<void> {
 
   try {
     if (watchMode) {
+      // The storage bar of the dashboard; never in one-shot mode.
+      if (readUser) quotaMonitor = startQuotaMonitor(readUser, sendQuotaToDashboard);
+
       // Watch mode: continuous sync
       await runWatchMode({ config, client, dryRun, watch: true });
     } else {

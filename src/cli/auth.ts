@@ -11,7 +11,7 @@ import {
   createOpenPGPCrypto,
   initCrypto,
 } from '../auth.js';
-import type { Session } from '../auth.js';
+import type { Session, User } from '../auth.js';
 import { storeCredentials, deleteStoredCredentials, getStoredCredentials } from '../keychain.js';
 import type { StoredCredentials } from '../keychain.js';
 import type { ProtonDriveClient, ApiError } from '../proton/types.js';
@@ -134,12 +134,18 @@ export async function createClientFromLogin(
   };
 }
 
+/** Reads the user information of the authenticated session. */
+export type UserReader = () => Promise<User>;
+
 /**
  * Create a ProtonDriveClient from stored tokens
+ *
+ * @param onUserReader - Receives a reader of the user information sharing the client's session
  */
 export async function createClientFromTokens(
   credentials: StoredCredentials,
-  sdkDebug: boolean = false
+  sdkDebug: boolean = false,
+  onUserReader?: (readUser: UserReader) => void
 ): Promise<ProtonDriveClient> {
   // Force re-auth for old credentials format (parent/child session model or missing passwordMode)
   const creds = credentials as unknown as Record<string, unknown>;
@@ -161,8 +167,11 @@ export async function createClientFromTokens(
     await storeCredentials({ ...updatedCreds, username: credentials.username });
     logger.info(`Token refreshed for ${credentials.username}.`);
   };
+  auth.onTokenRefresh = onTokenRefresh;
 
-  return createProtonDriveClientFromSession(session, onTokenRefresh, sdkDebug);
+  const client = await createProtonDriveClientFromSession(session, onTokenRefresh, sdkDebug);
+  onUserReader?.(() => auth.fetchUser());
+  return client;
 }
 
 export async function authCommand(options: { logout?: boolean } = {}): Promise<void> {

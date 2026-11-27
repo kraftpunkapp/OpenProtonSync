@@ -35,6 +35,11 @@ export const en = {
   'home.liveUpdates': 'Live updates',
   'home.activityLog': 'Activity log',
   'home.waitingForEvents': 'Waiting for events…',
+  // Storage
+  'storage.title': 'Proton Drive storage',
+  'storage.used': '{used} used of {total}',
+  'storage.free': '{free} free',
+  'storage.unavailable': 'Not available yet',
   // Queues
   'stats.waiting': 'Waiting',
   'stats.remoteActivity': 'Remote activity',
