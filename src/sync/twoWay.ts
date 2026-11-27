@@ -22,6 +22,7 @@ import { isPathExcluded } from './exclusions.js';
 import { buildRemotePath, isLocalPathInside, normalizeRemoteRoot } from './paths.js';
 import { deleteNodeMapping, setNodeMapping } from './nodes.js';
 import { enqueueJob, requeueBlockedJobs } from './queue.js';
+import { allowsRemoteDelete } from './syncMode.js';
 import { markRemoteApplication } from './remoteEcho.js';
 import { clearTwoWayError, listTwoWayErrors, setTwoWayError } from './twoWayStatus.js';
 
@@ -479,6 +480,11 @@ function queueJob(
  * trashing, that the remote node still matches the baseline.
  */
 function queueLocalDelete(syncDir: SyncDir, localPath: string, dryRun: boolean): void {
+  if (!allowsRemoteDelete(syncDir.sync_mode)) {
+    // Add-only mappings never delete on Drive, whichever path queues the delete.
+    logger.info(`[add-only] Local delete not propagated: ${localPath}`);
+    return;
+  }
   logger.info(`[two-way beta] Local delete to propagate: ${localPath}`);
   if (dryRun) return;
   db.transaction((tx) => queueJob(syncDir, SyncEventType.DELETE, localPath, null, tx));
