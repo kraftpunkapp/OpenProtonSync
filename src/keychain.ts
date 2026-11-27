@@ -41,6 +41,17 @@ function getKeyringPassword(): string {
   return process.env.KEYRING_PASSWORD || DEFAULT_KEYRING_PASSWORD;
 }
 
+/** Under tests only a test double may stand behind keytar, never the system keychain. */
+function assertKeychainAllowed(): void {
+  if (
+    process.env.NODE_ENV === 'test' &&
+    !useFileStorage() &&
+    Reflect.get(keytar, 'isTestDouble') !== true
+  ) {
+    throw new Error('Refusing to access the real keychain during tests');
+  }
+}
+
 /** Tokens stored in keychain for session reuse (single session model) */
 export interface StoredCredentials {
   // Session tokens
@@ -58,6 +69,7 @@ export interface StoredCredentials {
 }
 
 export async function getStoredCredentials(): Promise<StoredCredentials | null> {
+  assertKeychainAllowed();
   try {
     // Linux: use file-based storage
     if (useFileStorage()) {
@@ -86,6 +98,7 @@ export async function getStoredCredentials(): Promise<StoredCredentials | null> 
 }
 
 export async function storeCredentials(credentials: StoredCredentials): Promise<void> {
+  assertKeychainAllowed();
   // Linux: use file-based storage
   if (useFileStorage()) {
     storeCredentialsToFile(credentials, getKeyringPassword());
@@ -97,6 +110,7 @@ export async function storeCredentials(credentials: StoredCredentials): Promise<
 }
 
 export async function deleteStoredCredentials(): Promise<void> {
+  assertKeychainAllowed();
   try {
     // Linux: use file-based storage
     if (useFileStorage()) {

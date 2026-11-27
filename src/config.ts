@@ -121,6 +121,11 @@ export function ensureConfigDir(): void {
 
 let currentConfig: Config | null = null;
 
+/** Forget the loaded config so that the next getConfig() reads the file again. */
+export function resetConfigCache(): void {
+  currentConfig = null;
+}
+
 /**
  * Parse and validate config from file.
  * @param throwOnError - If true, throws on error. If false, returns null.
