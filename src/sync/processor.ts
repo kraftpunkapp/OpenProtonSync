@@ -30,6 +30,7 @@ import {
 import { storeFileState, deleteChangeToken, deleteChangeTokensUnderPath } from './fileState.js';
 import { isPathExcluded } from './exclusions.js';
 import { findSyncDirForJob } from './paths.js';
+import { allowsRemoteDelete } from './syncMode.js';
 
 // ============================================================================
 // Task Pool State (persistent across iterations)
@@ -187,6 +188,13 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
   const syncDir = findSyncDirForJob(localPath, remotePath, currentConfig);
   if (!syncDir || isPathExcluded(localPath, syncDir.source_path, currentConfig.exclude_patterns)) {
     logger.info(`Discarding stale or excluded job ${id}: ${localPath}`);
+    db.transaction((tx) => discardJob(id, localPath, dryRun, tx));
+    return;
+  }
+
+  // A DELETE queued before the mapping became add-only must never reach Proton Drive.
+  if (eventType === SyncEventType.DELETE && !allowsRemoteDelete(syncDir.sync_mode)) {
+    logger.warn(`[add-only] Discarding queued delete job ${id}: ${remotePath}`);
     db.transaction((tx) => discardJob(id, localPath, dryRun, tx));
     return;
   }

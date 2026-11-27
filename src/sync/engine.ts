@@ -13,7 +13,7 @@ import { isPaused, setFlag, FLAGS } from '../flags.js';
 import { sendStatusToDashboard } from '../dashboard/server.js';
 import { getConfig, onConfigChange } from '../config.js';
 
-import type { Config } from '../config.js';
+import type { Config, SyncDir } from '../config.js';
 import type { ProtonDriveClient } from '../proton/types.js';
 import {
   initializeWatcher,
@@ -56,6 +56,7 @@ import {
 } from './nodes.js';
 import { isPathExcluded } from './exclusions.js';
 import { buildRemotePath, normalizeLocalRoot } from './paths.js';
+import { allowsRemoteDelete } from './syncMode.js';
 import { startTwoWaySync, type TwoWayHandle } from './twoWay.js';
 import { isRemoteApplication } from './remoteEcho.js';
 import {
@@ -89,7 +90,7 @@ export interface SyncOptions {
 function resolveSyncTarget(
   file: FileChange,
   config: Config
-): { localPath: string; remotePath: string } | null {
+): { localPath: string; remotePath: string; syncDir: SyncDir } | null {
   const localPath = normalizeLocalRoot(`${file.watchRoot}/${file.name}`);
 
   // Find the sync_dir that matches this watcher's root
@@ -102,7 +103,8 @@ function resolveSyncTarget(
   const remotePath = buildRemotePath(syncDir, localPath);
   if (!remotePath) return null;
 
-  return { localPath, remotePath };
+  // syncDir owns both paths: remotePath was built from it
+  return { localPath, remotePath, syncDir };
 }
 
 // ============================================================================
@@ -165,7 +167,7 @@ async function handleFileChange(file: FileChange, config: Config, dryRun: boolea
     return;
   }
 
-  const { localPath, remotePath } = target;
+  const { localPath, remotePath, syncDir } = target;
 
   if (isRemoteApplication(localPath)) {
     logger.debug(`[two-way beta] Suppressed local echo: ${file.name}`);
@@ -181,21 +183,27 @@ async function handleFileChange(file: FileChange, config: Config, dryRun: boolea
 
   if (!file.exists) {
     // DELETE event
+    const propagate = allowsRemoteDelete(syncDir.sync_mode);
+    if (!propagate) logger.info(`[add-only] Local delete not propagated: ${localPath}`);
+
     db.transaction((tx) => {
       const typeLabel = file.type === 'd' ? 'dir' : 'file';
       logger.debug(`[watcher] [delete] ${file.name} (type: ${typeLabel})`);
 
-      enqueueJob(
-        {
-          eventType: SyncEventType.DELETE,
-          localPath,
-          remotePath,
-          changeToken: null,
-        },
-        dryRun,
-        tx
-      );
+      if (propagate) {
+        enqueueJob(
+          {
+            eventType: SyncEventType.DELETE,
+            localPath,
+            remotePath,
+            changeToken: null,
+          },
+          dryRun,
+          tx
+        );
+      }
 
+      // Local state is forgotten in every mode
       deleteChangeToken(localPath, dryRun, tx);
       deleteNodeMapping(localPath, remotePath, dryRun, tx);
       if (file.type === 'd') {
