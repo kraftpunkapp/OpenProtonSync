@@ -36,6 +36,7 @@ import { storeCredentials } from '../keychain.js';
 import type { ApiError } from '../proton/types.js';
 import { findOverlappingSyncDir, normalizeLocalRoot, normalizeRemoteRoot } from '../sync/paths.js';
 import { ALWAYS_EXCLUDED_DIRECTORY_NAMES, validateGlob } from '../sync/exclusions.js';
+import { purgeStaleTwoWayBaselines } from '../sync/staleBaseline.js';
 import { findRemoteRootConflict, isSyncMode } from '../sync/syncMode.js';
 import {
   WebAuthRateLimiter,
@@ -1344,6 +1345,9 @@ app.post('/api/config', async (c) => {
         }
       }
     }
+
+    // Forget the two-way baselines this change ends, even if the service is stopped.
+    purgeStaleTwoWayBaselines(newConfig.sync_dirs);
 
     // Write to config file
     await Bun.write(CONFIG_FILE, JSON.stringify(newConfig, null, 2));

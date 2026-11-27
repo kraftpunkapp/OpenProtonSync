@@ -57,7 +57,8 @@ import {
 import { isPathExcluded } from './exclusions.js';
 import { buildRemotePath, normalizeLocalRoot } from './paths.js';
 import { allowsRemoteDelete } from './syncMode.js';
-import { createTwoWayController, startTwoWaySync } from './twoWay.js';
+import { purgeStaleTwoWayBaselines } from './staleBaseline.js';
+import { createTwoWayController, forgetRemoteStatesUnder, startTwoWaySync } from './twoWay.js';
 import { isRemoteApplication } from './remoteEcho.js';
 import {
   JOB_IDLE_POLL_INTERVAL_MS,
@@ -228,6 +229,8 @@ async function handleFileChange(file: FileChange, config: Config, dryRun: boolea
         deleteChangeTokensUnderPath(localPath, tx);
         deleteNodeMappingsUnderPath(localPath, remotePath, tx);
       }
+      // Outside two-way, the delete is final: no later two-way pass may propagate it.
+      if (!twoWay && !dryRun) forgetRemoteStatesUnder(syncDir.source_path, localPath, tx);
     });
     return;
   }
@@ -342,6 +345,8 @@ export async function runOneShotSync(options: SyncOptions): Promise<void> {
     cleanupOrphanedJobs(dryRun, tx);
     cleanupOrphanedNodeMappings(tx);
     cleanupOrphanedChangeTokens(tx);
+    // Before any queued job runs: a stale baseline would let a two-way DELETE trash.
+    if (!dryRun) purgeStaleTwoWayBaselines(config.sync_dirs, tx);
   });
 
   // Pull remote changes first so the local scan observes the new baseline and
@@ -393,6 +398,8 @@ export async function runWatchMode(options: SyncOptions): Promise<void> {
     cleanupOrphanedJobs(dryRun, tx);
     cleanupOrphanedNodeMappings(tx);
     cleanupOrphanedChangeTokens(tx);
+    // Before any queued job runs: a stale baseline would let a two-way DELETE trash.
+    if (!dryRun) purgeStaleTwoWayBaselines(config.sync_dirs, tx);
   });
 
   // Start watching and processing before the initial scan. Batches can then drain
@@ -440,6 +447,7 @@ export async function runWatchMode(options: SyncOptions): Promise<void> {
           cleanupOrphanedJobs(dryRun, tx);
           cleanupOrphanedNodeMappings(tx);
           cleanupOrphanedChangeTokens(tx);
+          if (!dryRun) purgeStaleTwoWayBaselines(newConfig.sync_dirs, tx);
         });
 
         await setupWatchSubscriptions(newConfig, createChangeHandler());
