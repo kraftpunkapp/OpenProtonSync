@@ -6,13 +6,14 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'fs';
 import { join, relative } from 'path';
 
 import { db } from '../db/index.js';
 import { remoteSyncState, SyncEventType } from '../db/schema.js';
-import type { Config, ExcludePattern } from '../config.js';
+import type { Config } from '../config.js';
 import { FakeDriveClient } from '../test/fakeDrive.js';
 import { makeTempDir, resetDb, useConfig } from '../test/harness.js';
 import { runOneShotSync } from './engine.js';
@@ -32,15 +33,16 @@ beforeEach(() => {
   drive = new FakeDriveClient();
   resetDb();
   source = makeTempDir();
-  config = configure([]);
+  config = configure();
 });
 
 afterEach(() => rmSync(source, { recursive: true, force: true }));
 
-function configure(excludePatterns: ExcludePattern[]): Config {
+function configure(extra: Partial<Config> = {}): Config {
   return useConfig({
     sync_dirs: [{ source_path: source, remote_root: '/R', sync_mode: 'two_way' }],
-    exclude_patterns: excludePatterns,
+    exclude_patterns: [],
+    ...extra,
   });
 }
 
@@ -324,7 +326,7 @@ describe('two-way folder deletes', () => {
   test('folder with an excluded remote child is kept', async () => {
     drive.putFile('/R/D/a.txt', 'a');
     drive.putFile('/R/D/x.log', 'log');
-    config = configure([{ path: '/', globs: ['*.log'] }]);
+    config = configure({ exclude_patterns: [{ path: '/', globs: ['*.log'] }] });
     await sync();
     expect(existsSync(local('D', 'x.log'))).toBe(false);
     rmSync(local('D'), { recursive: true });
@@ -416,6 +418,249 @@ describe('two-way names', () => {
       expect(existsSync(local('.proton-sync-recovery'))).toBe(false);
     });
   }
+});
+
+/** Two passes and the queue drained: a replacement must survive all of them. */
+async function settle(): Promise<void> {
+  await sync();
+  await sync();
+  await drainQueue(drive, false);
+}
+
+describe('two-way replaced nodes', () => {
+  test('file replaced remotely with the same content', async () => {
+    drive.putFile('/R/f.txt', 'same');
+    await sync();
+    drive.removeNode('/R/f.txt');
+    drive.putFile('/R/f.txt', 'same');
+
+    await settle();
+
+    expect(read('f.txt')).toBe('same');
+    expect(drive.readFile('/R/f.txt')).toBe('same');
+    expect(drive.trashedPaths).toEqual([]);
+    expect(recovered()).toEqual([]);
+  });
+
+  test('file replaced remotely with other content, unmodified locally', async () => {
+    drive.putFile('/R/f.txt', 'old');
+    await sync();
+    drive.removeNode('/R/f.txt');
+    drive.putFile('/R/f.txt', 'new');
+
+    await settle();
+
+    expect(read('f.txt')).toBe('new');
+    expect(drive.readFile('/R/f.txt')).toBe('new');
+    expect(drive.trashedPaths).toEqual([]);
+    expect(existsSync(local('.proton-sync-conflicts'))).toBe(false);
+  });
+
+  test('file replaced remotely with other content, modified locally', async () => {
+    drive.putFile('/R/f.txt', 'old');
+    await sync();
+    writeFileSync(local('f.txt'), 'local edit');
+    drive.removeNode('/R/f.txt');
+    drive.putFile('/R/f.txt', 'new');
+
+    await settle();
+
+    expect(read('f.txt')).toBe('local edit');
+    expect(existsSync(local('.proton-sync-conflicts'))).toBe(true);
+    expect(drive.listPaths()).toContain('/R/f.txt');
+    expect(drive.trashedPaths).toEqual([]);
+  });
+
+  test('folder recreated remotely with the same files', async () => {
+    drive.putFile('/R/D/x.txt', 'x');
+    await sync();
+    drive.removeNode('/R/D');
+    drive.putFile('/R/D/x.txt', 'x');
+
+    await settle();
+
+    expect(read('D', 'x.txt')).toBe('x');
+    expect(drive.listPaths()).toEqual(['/R', '/R/D', '/R/D/x.txt']);
+    expect(drive.trashedPaths).toEqual([]);
+    expect(recovered()).toEqual([]);
+  });
+
+  test('empty folder recreated remotely', async () => {
+    drive.putFile('/R/E/tmp.txt', 'tmp');
+    drive.removeNode('/R/E/tmp.txt');
+    await sync();
+    drive.removeNode('/R/E');
+    drive.putFile('/R/E/tmp.txt', 'tmp');
+    drive.removeNode('/R/E/tmp.txt');
+
+    await settle();
+
+    expect(existsSync(local('E'))).toBe(true);
+    expect(drive.listPaths()).toEqual(['/R', '/R/E']);
+    expect(drive.trashedPaths).toEqual([]);
+  });
+
+  test('file replaced remotely by a folder', async () => {
+    drive.putFile('/R/f', 'file');
+    await sync();
+    drive.removeNode('/R/f');
+    drive.putFile('/R/f/inner.txt', 'inner');
+
+    await settle();
+
+    expect(read('f', 'inner.txt')).toBe('inner');
+    expect(recovered()).toEqual(['f']);
+    expect(drive.listPaths()).toEqual(['/R', '/R/f', '/R/f/inner.txt']);
+    expect(drive.trashedPaths).toEqual([]);
+  });
+
+  test('folder replaced remotely by a file', async () => {
+    drive.putFile('/R/D/x.txt', 'x');
+    await sync();
+    drive.removeNode('/R/D');
+    drive.putFile('/R/D', 'file');
+
+    await settle();
+
+    expect(read('D')).toBe('file');
+    expect(recovered()).toEqual(['D/x.txt']);
+    expect(drive.listPaths()).toEqual(['/R', '/R/D']);
+    expect(drive.trashedPaths).toEqual([]);
+  });
+
+  test('remote rename onto a path that exists locally', async () => {
+    drive.putFile('/R/f.txt', 'old f');
+    drive.putFile('/R/g.txt', 'g');
+    await sync();
+    drive.removeNode('/R/f.txt');
+    await drive.renameNode(await nodeUid('/R/g.txt'), 'f.txt');
+
+    await settle();
+
+    expect(read('f.txt')).toBe('g');
+    expect(existsSync(local('g.txt'))).toBe(false);
+    expect(drive.listPaths()).toEqual(['/R', '/R/f.txt']);
+    expect(drive.trashedPaths).toEqual([]);
+  });
+
+  test('remote rename onto a path modified locally keeps both', async () => {
+    drive.putFile('/R/f.txt', 'old f');
+    drive.putFile('/R/g.txt', 'g');
+    await sync();
+    writeFileSync(local('f.txt'), 'local edit');
+    drive.removeNode('/R/f.txt');
+    await drive.renameNode(await nodeUid('/R/g.txt'), 'f.txt');
+
+    await settle();
+
+    expect(read('f.txt')).toBe('local edit');
+    expect(existsSync(local('.proton-sync-conflicts'))).toBe(true);
+    expect(drive.trashedPaths).toEqual([]);
+  });
+
+  test('remote swap of two names keeps both contents', async () => {
+    drive.putFile('/R/a.txt', 'A');
+    drive.putFile('/R/b.txt', 'B');
+    await sync();
+    await drive.renameNode(await nodeUid('/R/a.txt'), 'tmp.txt');
+    await drive.renameNode(await nodeUid('/R/b.txt'), 'a.txt');
+    await drive.renameNode(await nodeUid('/R/tmp.txt'), 'b.txt');
+
+    await settle();
+
+    expect(read('a.txt')).toBe('B');
+    expect(read('b.txt')).toBe('A');
+    expect(drive.readFile('/R/a.txt')).toBe('B');
+    expect(drive.readFile('/R/b.txt')).toBe('A');
+    expect(drive.trashedPaths).toEqual([]);
+  });
+});
+
+describe('two-way deletes are recoverable', () => {
+  test('a propagated delete is trashed even when permanent deletes are configured', async () => {
+    config = configure({ remote_delete_behavior: 'permanent' });
+    drive.putFile('/R/f.txt', 'f');
+    await sync();
+    rmSync(local('f.txt'));
+
+    await sync();
+
+    expect(drive.trashedPaths).toEqual(['/R/f.txt']);
+    expect(drive.deletedPaths).toEqual([]);
+  });
+
+  test('the verified node is trashed, not a node put at its path afterwards', async () => {
+    drive.putFile('/R/f.txt', 'f');
+    await sync();
+    rmSync(local('f.txt'));
+    queueDelete('f.txt');
+    const original = drive.getNode.bind(drive);
+    drive.getNode = async (uid) => {
+      const node = await original(uid);
+      // Replace the node right after the check read it.
+      drive.getNode = original;
+      drive.removeNode('/R/f.txt');
+      drive.putFile('/R/f.txt', 'replacement');
+      return node;
+    };
+
+    await drainQueue(drive, false);
+
+    expect(drive.readFile('/R/f.txt')).toBe('replacement');
+    expect(drive.trashedPaths).toEqual([]);
+  });
+});
+
+describe('two-way unavailable local entries', () => {
+  let external: string;
+
+  beforeEach(() => {
+    external = makeTempDir();
+  });
+
+  afterEach(() => rmSync(external, { recursive: true, force: true }));
+
+  test('a folder symlink to an unmounted volume is kept', async () => {
+    symlinkSync(external, local('D'));
+    drive.putFile('/R/D/a.txt', 'a');
+    await sync();
+    expect(readFileSync(join(external, 'a.txt'), 'utf8')).toBe('a');
+    rmSync(external, { recursive: true });
+
+    await settle();
+
+    expect(drive.trashedPaths).toEqual([]);
+    expect(drive.readFile('/R/D/a.txt')).toBe('a');
+    expect(existsSync(external)).toBe(false);
+    expect(recovered()).toEqual([]);
+  });
+
+  test('a file symlink to an unmounted volume is kept', async () => {
+    writeFileSync(join(external, 'f.txt'), 'f');
+    symlinkSync(join(external, 'f.txt'), local('f.txt'));
+    drive.putFile('/R/f.txt', 'f');
+    await sync();
+    rmSync(external, { recursive: true });
+
+    await settle();
+
+    expect(drive.trashedPaths).toEqual([]);
+    expect(drive.readFile('/R/f.txt')).toBe('f');
+    expect(existsSync(external)).toBe(false);
+  });
+
+  test('a queued delete under a broken symlink is not propagated', async () => {
+    symlinkSync(external, local('D'));
+    drive.putFile('/R/D/a.txt', 'a');
+    await sync();
+    rmSync(external, { recursive: true });
+    queueDelete('D/a.txt');
+    queueDelete('D');
+
+    await drainQueue(drive, false);
+
+    expect(drive.trashedPaths).toEqual([]);
+  });
 });
 
 async function nodeUid(remotePath: string): Promise<string> {

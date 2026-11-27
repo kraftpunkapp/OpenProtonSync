@@ -4,11 +4,10 @@
  * Executes sync jobs: create/update/delete operations against Proton Drive.
  */
 
-import { existsSync } from 'fs';
 import { SyncEventType } from '../db/schema.js';
 import { db } from '../db/index.js';
 import { createNode } from '../proton/create.js';
-import { deleteNode } from '../proton/delete.js';
+import { deleteNode, trashNodeByUid } from '../proton/delete.js';
 import { logger } from '../logger.js';
 import { DEFAULT_SYNC_CONCURRENCY, getConfig } from '../config.js';
 import type { ProtonDriveClient } from '../proton/types.js';
@@ -31,7 +30,7 @@ import {
 import { storeFileState, deleteChangeToken, deleteChangeTokensUnderPath } from './fileState.js';
 import { isPathExcluded } from './exclusions.js';
 import { findSyncDirForJob } from './paths.js';
-import { forgetRemoteStatesUnder, isTwoWayDeleteSafe, recordUploadedBaseline } from './twoWay.js';
+import { checkTwoWayDelete, forgetRemoteStatesUnder, recordUploadedBaseline } from './twoWay.js';
 
 // ============================================================================
 // Task Pool State (persistent across iterations)
@@ -197,41 +196,56 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
     switch (eventType) {
       case SyncEventType.DELETE: {
         const twoWay = syncDir.sync_mode === 'two_way';
-        if (twoWay) {
-          // Deleted on one side, modified on the other: the modified version is kept.
-          const keepReason = existsSync(localPath)
-            ? 'present locally again'
-            : !(await isTwoWayDeleteSafe(client, syncDir, currentConfig, localPath, remotePath))
-              ? 'changed remotely or never synced'
-              : null;
-          if (keepReason) {
-            logger.warn(`[two-way beta] Remote delete skipped, ${keepReason}: ${remotePath}`);
-            db.transaction((tx) => discardJob(id, localPath, dryRun, tx));
-            return;
-          }
-        }
-
-        const config = getConfig();
-        const trashOnly = config.remote_delete_behavior === 'trash';
-        const actionLabel = trashOnly ? 'Trashing' : 'Permanently deleting';
-        logger.info(`${actionLabel}: ${remotePath}`);
-
         // Check if this is a directory before deleting (needed for cleanup)
         const mapping = getNodeMapping(localPath, remotePath);
         const isDirectory = mapping?.isDirectory ?? false;
 
-        const { existed, trashed } = await deleteNodeOrThrow(client, remotePath, dryRun, trashOnly);
-        if (!existed) {
-          logger.info(`Already gone: ${remotePath}`);
+        if (twoWay) {
+          // Deleted on one side, modified on the other: the modified version is kept.
+          const check = await checkTwoWayDelete(
+            client,
+            syncDir,
+            currentConfig,
+            localPath,
+            remotePath
+          );
+          if (check.action === 'keep') {
+            logger.warn(`[two-way beta] Remote delete skipped, ${check.reason}: ${remotePath}`);
+            db.transaction((tx) => discardJob(id, localPath, dryRun, tx));
+            return;
+          }
+          if (check.action === 'trash') {
+            // Always recoverable, and only the node that was checked.
+            logger.info(`Trashing: ${remotePath}`);
+            await trashNodeByUid(client, check.nodeUid, dryRun);
+            logger.info(`Trashed: ${remotePath}`);
+          } else {
+            logger.info(`Already gone: ${remotePath}`);
+          }
         } else {
-          logger.info(trashed ? `Trashed: ${remotePath}` : `Permanently deleted: ${remotePath}`);
+          const config = getConfig();
+          const trashOnly = config.remote_delete_behavior === 'trash';
+          const actionLabel = trashOnly ? 'Trashing' : 'Permanently deleting';
+          logger.info(`${actionLabel}: ${remotePath}`);
+
+          const { existed, trashed } = await deleteNodeOrThrow(
+            client,
+            remotePath,
+            dryRun,
+            trashOnly
+          );
+          if (!existed) {
+            logger.info(`Already gone: ${remotePath}`);
+          } else {
+            logger.info(trashed ? `Trashed: ${remotePath}` : `Permanently deleted: ${remotePath}`);
+          }
         }
         // Remove node mapping and file_state on delete
         db.transaction((tx) => {
           deleteChangeToken(localPath, dryRun, tx);
           deleteNodeMapping(localPath, remotePath, dryRun, tx);
           // For directories, also clean up all children entries
-          if (isDirectory) {
+          if (isDirectory || twoWay) {
             deleteChangeTokensUnderPath(localPath, tx);
             deleteNodeMappingsUnderPath(localPath, remotePath, tx);
           }

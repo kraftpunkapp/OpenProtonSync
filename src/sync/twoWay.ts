@@ -6,7 +6,7 @@
  * versions. Upload-only mappings never enter this module.
  */
 
-import { existsSync } from 'fs';
+import { existsSync, lstatSync, statSync } from 'fs';
 import { mkdir, open, readdir, rename, rm, rmdir, stat, utimes } from 'fs/promises';
 import { dirname, join, relative, resolve, sep } from 'path';
 import { and, eq } from 'drizzle-orm';
@@ -88,6 +88,43 @@ function isSameOrInside(path: string, parent: string): boolean {
   const normalized = path.normalize('NFC');
   const normalizedParent = parent.normalize('NFC');
   return normalized === normalizedParent || normalized.startsWith(`${normalizedParent}${sep}`);
+}
+
+type LocalEntryState = 'missing' | 'available' | 'unavailable';
+
+/**
+ * Whether a local entry exists, without following a final symlink first: a symlink to an
+ * unmounted volume is `unavailable`, not missing, and must never pass for a local delete.
+ */
+function localEntryState(path: string): LocalEntryState {
+  try {
+    lstatSync(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unavailable';
+  }
+  try {
+    statSync(path);
+    return 'available';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+/**
+ * True when a local path is present, or cannot be told missing because it or one of its
+ * parents up to the sync root is unavailable (for example a broken symlink).
+ */
+export function hasLocalEntry(sourcePath: string, localPath: string): boolean {
+  let current = localPath;
+  while (isLocalPathInside(current, sourcePath)) {
+    const state = localEntryState(current);
+    if (state === 'unavailable') return true;
+    if (state === 'available') return current === localPath;
+    if (current === dirname(current)) break;
+    current = dirname(current);
+  }
+  return false;
 }
 
 function safeRelativePath(parts: string[]): string {
@@ -253,38 +290,45 @@ async function matchesBaseline(
   return true;
 }
 
+export type TwoWayDeleteCheck =
+  | { action: 'keep'; reason: string }
+  | { action: 'already_gone' }
+  | { action: 'trash'; nodeUid: string };
+
 /**
- * Whether the propagation of the local delete of `localPath` may trash `remotePath`: only a
- * remote node identical to the last pass may be trashed. A node never synced, edited, moved,
- * or containing such a node is kept. True when nothing remains to trash.
+ * Whether the propagation of the local delete of `localPath` may trash `remotePath`. Only a
+ * remote node identical to the last pass may be trashed, by the UID verified here: a node
+ * never synced, edited, moved, or containing such a node is kept, and so is a path that is
+ * present, or unavailable, locally.
  */
-export async function isTwoWayDeleteSafe(
+export async function checkTwoWayDelete(
   client: ProtonDriveClient,
   syncDir: SyncDir,
   config: Config,
   localPath: string,
   remotePath: string
-): Promise<boolean> {
-  if (!existsSync(syncDir.source_path)) return false;
+): Promise<TwoWayDeleteCheck> {
+  if (!existsSync(syncDir.source_path)) {
+    return { action: 'keep', reason: 'local folder missing' };
+  }
+  if (hasLocalEntry(syncDir.source_path, localPath)) {
+    return { action: 'keep', reason: 'present or unavailable locally' };
+  }
   const rootResult = await client.getMyFilesRootFolder();
   if (!rootResult.ok || !rootResult.value) throw rootResult.error;
   const parts = normalizeRemoteRoot(remotePath).split('/').filter(Boolean);
   const name = parts.pop();
-  if (!name) return false;
+  if (!name) return { action: 'keep', reason: 'sync root' };
   const parentUid = await traverseRemotePath(client, rootResult.value.uid, parts);
-  if (!parentUid) return true;
+  if (!parentUid) return { action: 'already_gone' };
   const found = await findNodeByName(client, parentUid, name);
-  if (!found) return true;
+  if (!found) return { action: 'already_gone' };
   const node = await client.getNode(found.uid);
-  return matchesBaseline(
-    client,
-    syncDir,
-    config,
-    node,
-    localPath,
-    getStates(syncDir.source_path),
-    []
-  );
+  const states = getStates(syncDir.source_path);
+  if (!(await matchesBaseline(client, syncDir, config, node, localPath, states, []))) {
+    return { action: 'keep', reason: 'changed remotely or never synced' };
+  }
+  return { action: 'trash', nodeUid: node.uid };
 }
 
 /**
@@ -398,27 +442,42 @@ async function storeDownloadedFileBaseline(
   storeRemoteState(syncDir, node, localPath, remotePath, dryRun);
 }
 
+/** What the last pass knew about the path of a remote file. */
+interface FileBaseline {
+  /** State of this node at the last pass. */
+  previous?: StoredRemoteState;
+  /** State of another node the last pass saw at this path: this node replaced it. */
+  replaced?: StoredRemoteState;
+  /** The local file was renamed along with the remote move of this node. */
+  followedMove: boolean;
+}
+
 async function reconcileFile(
   client: ProtonDriveClient,
   syncDir: SyncDir,
   node: NodeData,
   localPath: string,
   remotePath: string,
-  previous: StoredRemoteState | undefined,
+  { previous, replaced, followedMove }: FileBaseline,
   dryRun: boolean
 ): Promise<void> {
-  const remoteSha1 = node.activeRevision?.claimedDigests?.sha1?.toLowerCase() ?? null;
-  const remoteChanged = previous
-    ? previous.revisionUid !== (node.activeRevision?.uid ?? null)
-    : true;
+  const localEntry = localEntryState(localPath);
+  if (localEntry === 'unavailable') {
+    logger.warn(`[two-way beta] Local entry unavailable, left untouched: ${localPath}`);
+    return;
+  }
 
-  if (!existsSync(localPath)) {
-    // A remote move or rename since the last pass is a remote change too.
-    const moved = Boolean(previous && !samePath(previous.localPath, localPath));
-    const action = decideMissingLocalAction({
-      hasPrevious: Boolean(previous),
-      remoteChanged: remoteChanged || moved,
-    });
+  const remoteSha1 = node.activeRevision?.claimedDigests?.sha1?.toLowerCase() ?? null;
+  // A remote move or rename the local file did not follow is a remote change too.
+  const moved = Boolean(previous && !samePath(previous.localPath, localPath) && !followedMove);
+  // A node that replaced another one at this path is a remote change of that path.
+  const remoteChanged = previous
+    ? previous.revisionUid !== (node.activeRevision?.uid ?? null) || moved
+    : true;
+  const baseline = previous ?? replaced;
+
+  if (localEntry === 'missing') {
+    const action = decideMissingLocalAction({ hasPrevious: Boolean(baseline), remoteChanged });
     if (action === 'propagate_local_delete') {
       queueLocalDelete(syncDir, localPath, dryRun);
       return;
@@ -448,11 +507,11 @@ async function reconcileFile(
     return;
   }
 
-  const localChanged = previous
+  const localChanged = baseline
     ? !localBaseline?.contentSha1 || localBaseline.contentSha1.toLowerCase() !== localSha1
     : true;
   const action = decideTwoWayFileAction({
-    hasPrevious: Boolean(previous),
+    hasPrevious: Boolean(baseline),
     hashesMatch,
     remoteChanged,
     localChanged,
@@ -620,6 +679,17 @@ async function reconcileMapping(
     throw new Error(`Local folder is missing: ${syncDir.source_path}`);
   }
   const seen = new Set<string>();
+  // Local paths (NFC) that a remote node of this pass occupies: a state left at one of them
+  // belongs to a node that was replaced, and its path must not be recovered or deleted.
+  const occupied = new Set<string>();
+  const statesByPath = new Map(
+    [...previousStates.values()].map((state) => [state.localPath.normalize('NFC'), state])
+  );
+  const markSeenUnder = (localPath: string) => {
+    for (const state of previousStates.values()) {
+      if (isSameOrInside(state.localPath, localPath)) seen.add(state.nodeUid);
+    }
+  };
 
   const walk = async (parentUid: string, parts: string[], localParts: string[]): Promise<void> => {
     const localNameFor = await localNamesOf(localPathFor(syncDir, localParts));
@@ -640,24 +710,36 @@ async function reconcileMapping(
       const remotePath = remotePathFor(syncDir, nodeParts);
 
       if (isPathExcluded(localPath, syncDir.source_path, config.exclude_patterns)) {
-        for (const state of previousStates.values()) {
-          if (isSameOrInside(state.localPath, localPath)) {
-            seen.add(state.nodeUid);
-          }
-        }
+        markSeenUnder(localPath);
         continue;
       }
+      occupied.add(localPath.normalize('NFC'));
 
       const previous = previousStates.get(node.uid);
-      if (previous && !samePath(previous.localPath, localPath)) {
-        if (existsSync(previous.localPath)) {
+      const atPath = statesByPath.get(localPath.normalize('NFC'));
+      const replaced =
+        !previous &&
+        atPath &&
+        atPath.nodeUid !== node.uid &&
+        atPath.isDirectory === (node.type === 'folder')
+          ? atPath
+          : undefined;
+      let followedMove = false;
+      // The old path may already hold the node that replaced this one there: leave it alone.
+      if (
+        previous &&
+        !samePath(previous.localPath, localPath) &&
+        !occupied.has(previous.localPath.normalize('NFC'))
+      ) {
+        if (localEntryState(previous.localPath) === 'available') {
           markRemoteApplication(previous.localPath);
           markRemoteApplication(localPath);
-          if (!existsSync(localPath)) {
+          if (localEntryState(localPath) === 'missing') {
             if (!dryRun) {
               await mkdir(dirname(localPath), { recursive: true });
               await rename(previous.localPath, localPath);
             }
+            followedMove = true;
           } else {
             await moveToRecovery(syncDir, previous.localPath, dryRun);
           }
@@ -668,6 +750,13 @@ async function reconcileMapping(
             deleteNodeMapping(previous.localPath, previous.remotePath, false, tx);
           });
         }
+      }
+      if (localEntryState(localPath) === 'unavailable') {
+        // For example a symlink to an unmounted volume: neither a local delete nor a target.
+        logger.warn(`[two-way beta] Local entry unavailable, left untouched: ${localPath}`);
+        markSeenUnder(localPath);
+        if (node.type === 'folder') await markRemoteSubtreeSeen(node.uid);
+        continue;
       }
       if (node.type === 'folder') {
         if (!existsSync(localPath) && previous) {
@@ -697,8 +786,27 @@ async function reconcileMapping(
         storeRemoteState(syncDir, node, localPath, remotePath, dryRun);
         await walk(node.uid, nodeParts, nodeLocalParts);
       } else if (node.type === 'file') {
-        await reconcileFile(client, syncDir, node, localPath, remotePath, previous, dryRun);
+        await reconcileFile(
+          client,
+          syncDir,
+          node,
+          localPath,
+          remotePath,
+          { previous, replaced, followedMove },
+          dryRun
+        );
       }
+    }
+  };
+
+  /** Remote nodes under an unavailable local folder are neither deleted nor recovered. */
+  const markRemoteSubtreeSeen = async (folderUid: string): Promise<void> => {
+    for await (const result of client.iterateFolderChildren(folderUid)) {
+      if (!result.ok || !result.value) {
+        throw new Error(`Could not read a remote node: ${String(result.error)}`);
+      }
+      seen.add(result.value.uid);
+      if (result.value.type === 'folder') await markRemoteSubtreeSeen(result.value.uid);
     }
   };
 
@@ -712,6 +820,11 @@ async function reconcileMapping(
         Number(a.isDirectory) - Number(b.isDirectory) || b.localPath.length - a.localPath.length
     );
   for (const state of gone) {
+    if (occupied.has(state.localPath.normalize('NFC'))) {
+      // Replaced remotely by another node, which this pass already reconciled at that path.
+      forgetRemoteState(syncDir.source_path, state.nodeUid, dryRun);
+      continue;
+    }
     if (state.isDirectory) {
       await reconcileRemoteFolderGone(syncDir, config, state, dryRun);
     } else {
