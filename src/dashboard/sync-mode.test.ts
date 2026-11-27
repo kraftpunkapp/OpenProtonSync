@@ -3,7 +3,7 @@ import { readFileSync } from 'fs';
 
 import { CONFIG_FILE, type Config, type SyncDir } from '../config.js';
 import { makeTempDir, resetDb, useConfig } from '../test/harness.js';
-import { app, FRAG, renderFragment, snapshot } from './app.js';
+import { app, applyConfig, FRAG, renderFragment, snapshot } from './app.js';
 import { AddDirectoryModal } from './views/fragments/AddDirectoryModal.js';
 
 const SELECTED_ADD_ONLY =
@@ -17,6 +17,7 @@ function savedDirs(): SyncDir[] {
 async function saveFromBrowser(page: string): Promise<{ posted: SyncDir[]; list: string }> {
   const script = /<script>(\s*let syncDirs = [\s\S]*?)<\/script>/.exec(page)![1];
   const elements = new Map<string, Record<string, unknown>>();
+  const i18n = /<script>(\s*const I18N = [\s\S]*?)<\/script>/.exec(page)![1];
   const element = (): Record<string, unknown> => ({
     value: '',
     innerHTML: '',
@@ -43,7 +44,12 @@ async function saveFromBrowser(page: string): Promise<{ posted: SyncDir[]; list:
     posted = body.sync_dirs;
     return { json: async () => ({ success: true, config: body }) };
   };
-  const load = new Function('document', 'fetch', 'showToast', `${script}\nreturn saveConfig;`);
+  const load = new Function(
+    'document',
+    'fetch',
+    'showToast',
+    `${i18n}\n${script}\nreturn saveConfig;`
+  );
   const saveConfig = load(document, fetch, () => {}) as () => Promise<void>;
   await saveConfig();
   return { posted, list: elements.get('sync-dirs-list')!.innerHTML as string };
@@ -53,7 +59,7 @@ describe('add-only mappings in the dashboard', () => {
   let sourcePath: string;
 
   beforeAll(() => {
-    useConfig({});
+    applyConfig(useConfig({ ui_language: 'en' }));
     resetDb();
     sourcePath = makeTempDir();
   });

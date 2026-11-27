@@ -29,13 +29,14 @@ import { FLAGS, ONBOARDING_STATE, setFlag, clearFlag, hasFlag, getFlagData } fro
 import { sendSignal } from '../signals.js';
 import { logger, enableIpcLogging } from '../logger.js';
 import { chownToEffectiveUser } from '../paths.js';
-import { CONFIG_FILE, CONFIG_CHECK_SIGNAL, defaultConfig } from '../config.js';
+import { CONFIG_FILE, CONFIG_CHECK_SIGNAL, defaultConfig, isUiLanguage } from '../config.js';
 import { isDocker } from '../environment.js';
 import { ProtonAuth, initCrypto } from '../auth.js';
 import { storeCredentials } from '../keychain.js';
 import type { ApiError } from '../proton/types.js';
 import { findOverlappingSyncDir, normalizeLocalRoot, normalizeRemoteRoot } from '../sync/paths.js';
 import { ALWAYS_EXCLUDED_DIRECTORY_NAMES, validateGlob } from '../sync/exclusions.js';
+import { purgeStaleTwoWayBaselines } from '../sync/staleBaseline.js';
 import { findRemoteRootConflict, isSyncMode } from '../sync/syncMode.js';
 import {
   WebAuthRateLimiter,
@@ -57,6 +58,8 @@ import {
   parseMessage,
 } from './ipc.js';
 import type { Config, SyncMode } from '../config.js';
+import { dictionary, getUiLanguage, setUiLanguage, t, uiLocale } from './i18n/index.js';
+import type { TranslationKey } from './i18n/index.js';
 
 /** Maximum number of items to display in each queue (for DOM performance) */
 const QUEUE_DISPLAY_LIMIT = 100;
@@ -187,6 +190,12 @@ let currentSyncStatus: SyncStatus = 'disconnected';
 let currentConfig: Config | null = null;
 let loggedAuthUser: string | null = null; // Track logged auth to avoid duplicate logs
 
+/** Adopt a configuration; the dashboard renders in its language from then on. */
+export function applyConfig(config: Config | null): void {
+  currentConfig = config;
+  setUiLanguage(config?.ui_language);
+}
+
 interface RequestConnection {
   clientAddress: string;
 }
@@ -227,7 +236,7 @@ async function waitForInitialConfig(): Promise<void> {
 
     if (msg.type === 'config') {
       if (msg.dryRun !== undefined) isDryRun = msg.dryRun;
-      if (msg.config) currentConfig = msg.config;
+      if (msg.config) applyConfig(msg.config);
       rl.close();
       return;
     }
@@ -247,7 +256,7 @@ async function readParentMessages(): Promise<void> {
       stateDiffEvents.emit('job_refresh');
     } else if (msg.type === 'config') {
       if (msg.dryRun !== undefined) isDryRun = msg.dryRun;
-      if (msg.config) currentConfig = msg.config;
+      if (msg.config) applyConfig(msg.config);
     } else if (msg.type === 'status') {
       if (msg.auth) {
         currentAuthStatus = msg.auth;
@@ -327,13 +336,13 @@ function renderAuthStatus(auth: AuthStatusUpdate): string {
       border: 'border-gray-500/30 bg-gray-500/10',
       icon: icon('clock', 'h-3 w-3 text-gray-400'),
       text: 'text-gray-400',
-      label: 'Not authenticated',
+      label: t('auth.unauthenticated'),
     },
     authenticating: {
       border: 'border-amber-500/30 bg-amber-500/10',
       icon: icon('loader-circle', 'animate-spin h-3 w-3 text-amber-400'),
       text: 'text-amber-400',
-      label: 'Authenticating...',
+      label: t('auth.authenticating'),
     },
     authenticated: {
       border: 'border-green-500/30 bg-green-500/10',
@@ -345,21 +354,22 @@ function renderAuthStatus(auth: AuthStatusUpdate): string {
       border: 'border-red-500/30 bg-red-500/10',
       icon: icon('x', 'h-3 w-3 text-red-400'),
       text: 'text-red-400',
-      label: 'Auth Failed',
+      label: t('auth.failed'),
     },
   };
 
   // Set authenticated label only when status is authenticated (to safely access username)
   if (auth.status === 'authenticated') {
-    const label = auth.username
+    const account = auth.username
       ? auth.username.includes('@')
         ? auth.username
         : `${auth.username}@proton.me`
-      : 'Logged in';
-    statusConfig.authenticated.label = label;
-    if (loggedAuthUser !== label) {
-      loggedAuthUser = label;
-      logger.info(`Authenticated as ${label}`);
+      : null;
+    statusConfig.authenticated.label = account ?? t('auth.loggedIn');
+    const logged = account ?? 'Logged in';
+    if (loggedAuthUser !== logged) {
+      loggedAuthUser = logged;
+      logger.info(`Authenticated as ${logged}`);
     }
   }
 
@@ -379,11 +389,11 @@ function renderStopSection(syncStatus: string): string {
 <div class="bg-gray-800 rounded-xl border border-gray-700 p-6 h-[88px]">
   <div class="flex items-center justify-between">
     <div class="flex items-center gap-3">
-      <h3 class="text-lg font-semibold text-white">Shut Down</h3>
+      <h3 class="text-lg font-semibold text-white">${th('stop.title')}</h3>
       <div class="relative group flex items-center">
         ${icon('info', 'w-4 h-4 text-gray-500 cursor-help')}
         <div class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 px-3 py-2 bg-gray-900 border border-gray-600 rounded-lg text-xs text-gray-300 w-96 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-10">
-          You can start it again with <code class="bg-gray-800 px-1 py-0.5 rounded font-mono">openprotonsync start</code>
+          ${th('stop.help')} <code class="bg-gray-800 px-1 py-0.5 rounded font-mono">openprotonsync start</code>
         </div>
       </div>
     </div>
@@ -395,7 +405,7 @@ function renderStopSection(syncStatus: string): string {
       class="flex items-center gap-2 px-4 py-2 bg-gray-600 hover:bg-gray-700 text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
     >
       ${icon('square', 'w-4 h-4')}
-      Stop
+      ${th('stop.button')}
     </button>
   </div>
 </div>`;
@@ -407,7 +417,7 @@ function renderPausedBadge(isPaused: boolean): string {
   return `
 <div class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-gray-900 border border-amber-500/30 bg-amber-500/10">
   ${icon('circle-pause', 'h-3 w-3 text-amber-400')}
-  <span class="text-xs font-medium text-amber-400">Paused</span>
+  <span class="text-xs font-medium text-amber-400">${th('status.paused')}</span>
 </div>`;
 }
 
@@ -420,7 +430,7 @@ function renderSyncingBadge(syncStatus: SyncStatus): string {
     <span id="heartbeat-ping" class="absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-0"></span>
     <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-green-500"></span>
   </div>
-  <span class="text-xs font-medium text-green-400">Connected</span>
+  <span class="text-xs font-medium text-green-400">${th('status.connected')}</span>
 </div>`;
   }
   if (syncStatus === 'paused') {
@@ -430,7 +440,7 @@ function renderSyncingBadge(syncStatus: SyncStatus): string {
     <span id="heartbeat-ping" class="absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-0"></span>
     <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500"></span>
   </div>
-  <span class="text-xs font-medium text-amber-400">Paused</span>
+  <span class="text-xs font-medium text-amber-400">${th('status.paused')}</span>
 </div>`;
   }
   // disconnected
@@ -440,7 +450,7 @@ function renderSyncingBadge(syncStatus: SyncStatus): string {
     <span id="heartbeat-ping" class="absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-0"></span>
     <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-red-500"></span>
   </div>
-  <span class="text-xs font-medium text-red-400">Disconnected</span>
+  <span class="text-xs font-medium text-red-400">${th('status.disconnected')}</span>
 </div>`;
 }
 
@@ -461,7 +471,7 @@ function renderDryRunBanner(dryRun: boolean): string {
 <div class="bg-amber-500/90 text-amber-950 px-4 py-2.5 text-center font-medium text-sm shadow-lg">
   <div class="flex items-center justify-center gap-2">
     ${icon('triangle-alert', 'w-5 h-5')}
-    <span>DRY-RUN MODE - No changes are being synced. Information shown may be incorrect.</span>
+    <span>${th('dryRun.banner')}</span>
   </div>
 </div>`;
 }
@@ -485,7 +495,7 @@ function renderLogLine(line: string): string {
 
   try {
     const json = JSON.parse(line);
-    const time = new Date(json.time || json.timestamp).toLocaleTimeString();
+    const time = new Date(json.time || json.timestamp).toLocaleTimeString(uiLocale());
     formattedLine = `[${time}] ${json.msg || json.message}`;
   } catch {
     // Use raw line if not valid JSON
@@ -504,6 +514,36 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#039;');
 }
 
+/** Translation for an HTML string template. */
+function th(key: TranslationKey): string {
+  return escapeHtml(t(key));
+}
+
+/** Replace the `{{t:key}}` placeholders of a template, before any data is inserted into it. */
+function translateTemplate(template: string): string {
+  return template.replace(/\{\{t:([\w.]+)\}\}/g, (_match, key: TranslationKey) => th(key));
+}
+
+/** Script giving the browser the dictionary of the current language. */
+function i18nScript(): string {
+  // "<" is escaped so that no string can close the script element.
+  const json = JSON.stringify(dictionary()).replace(/</g, '\\u003c');
+  return `<script>
+  const I18N = ${json};
+  function t(key, params = {}) {
+    return I18N[key].replace(/\\{(\\w+)\\}/g, (match, name) => (name in params ? params[name] : match));
+  }
+</script>`;
+}
+
+/** HX-Trigger header value. HTTP headers must be ASCII, so other characters are \u escaped. */
+function hxTrigger(events: Record<string, unknown>): string {
+  return JSON.stringify(events).replace(
+    /[\u007f-\uffff]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
+  );
+}
+
 /** Render sync directories HTML for SSR */
 function scopedExclusions(config: Config | null, sourcePath: string): string[] {
   return config?.exclude_patterns.find((entry) => entry.path === sourcePath)?.globs ?? [];
@@ -519,33 +559,33 @@ function renderSyncDirsHtml(
       <div class="flex items-center gap-3 p-4 bg-gray-900 border border-gray-700 rounded-lg group">
         <div class="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div>
-            <label class="block text-xs text-gray-500 mb-1">Local Path</label>
+            <label class="block text-xs text-gray-500 mb-1">${th('mapping.localPath')}</label>
             <input
               type="text"
               value="${escapeHtml(dir.source_path)}"
               onchange="updateSyncDir(${index}, 'source_path', this.value)"
-              placeholder="/path/to/local/directory"
+              placeholder="${th('mapping.localPathPlaceholder')}"
               class="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white font-mono text-sm focus:outline-none focus:border-proton"
             />
           </div>
           <div>
-            <label class="block text-xs text-gray-500 mb-1">Direction</label>
+            <label class="block text-xs text-gray-500 mb-1">${th('mapping.direction')}</label>
             <select
               onchange="updateSyncDir(${index}, 'sync_mode', this.value)"
               class="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white text-sm focus:outline-none focus:border-proton"
             >
-              <option value="upload" ${!dir.sync_mode || dir.sync_mode === 'upload' ? 'selected' : ''}>Local → Drive</option>
-              <option value="upload_add" ${dir.sync_mode === 'upload_add' ? 'selected' : ''}>Local → Drive (add only)</option>
-              <option value="two_way" ${dir.sync_mode === 'two_way' ? 'selected' : ''}>Two-way (beta)</option>
+              <option value="upload" ${!dir.sync_mode || dir.sync_mode === 'upload' ? 'selected' : ''}>${th('mapping.upload')}</option>
+              <option value="upload_add" ${dir.sync_mode === 'upload_add' ? 'selected' : ''}>${th('mapping.uploadAdd')}</option>
+              <option value="two_way" ${dir.sync_mode === 'two_way' ? 'selected' : ''}>${th('mapping.twoWay')}</option>
             </select>
           </div>
           <div>
             <div class="flex items-center gap-1 mb-1">
-              <label class="block text-xs text-gray-500">Remote Root</label>
+              <label class="block text-xs text-gray-500">${th('mapping.remoteRoot')}</label>
               <div class="relative group">
                 ${icon('info', 'w-3 h-3 text-gray-500 cursor-help')}
                 <div class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 px-3 py-2 bg-gray-900 border border-gray-600 rounded-lg text-xs text-gray-300 w-96 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-10">
-                  The destination folder in Proton Drive. Must start with / indicating the base of the Proton Drive filesystem.
+                  ${th('mapping.remoteRootHelp')}
                 </div>
               </div>
             </div>
@@ -558,21 +598,21 @@ function renderSyncDirsHtml(
             />
           </div>
           <div class="lg:col-span-3">
-            <label class="block text-xs text-gray-500 mb-1">Exclude folders/files</label>
+            <label class="block text-xs text-gray-500 mb-1">${th('mapping.exclude')}</label>
             <textarea
               rows="2"
               oninput="updateSyncDir(${index}, 'exclude_globs', this.value)"
               placeholder="private&#10;*.tmp&#10;**/*.raw"
               class="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white font-mono text-sm focus:outline-none focus:border-proton"
             >${escapeHtml(scopedExclusions(config, dir.source_path).join('\n'))}</textarea>
-            <p class="mt-1 text-xs text-gray-500">One relative glob per line (e.g. private or *.tmp); only for this mapping. Click Save settings to apply.</p>
-            <button type="button" onclick="saveConfig()" class="mt-2 px-4 py-2 bg-proton hover:bg-proton-dark text-white text-sm font-medium rounded-lg transition-colors">Save settings</button>
+            <p class="mt-1 text-xs text-gray-500">${th('mapping.excludeHint')}</p>
+            <button type="button" onclick="saveConfig()" class="mt-2 px-4 py-2 bg-proton hover:bg-proton-dark text-white text-sm font-medium rounded-lg transition-colors">${th('mapping.save')}</button>
           </div>
         </div>
         <button
           onclick="removeSyncDir(${index})"
           class="p-2 text-gray-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
-          title="Remove directory"
+          title="${th('mapping.remove')}"
         >
           ${icon('trash-2', 'w-5 h-5')}
         </button>
@@ -623,7 +663,7 @@ function renderConfigInfo(config: Config | null): string {
       <div class="flex items-center gap-2">
         ${icon('cloud', 'w-3.5 h-3.5 text-indigo-400 shrink-0')}
         <span class="font-mono text-xs text-indigo-300">${escapeHtml(remotePath)}</span>
-        ${dir.sync_mode === 'two_way' ? '<span class="text-[10px] uppercase tracking-wide text-amber-300">beta</span>' : ''}
+        ${dir.sync_mode === 'two_way' ? `<span class="text-[10px] uppercase tracking-wide text-amber-300">${th('mapping.beta')}</span>` : ''}
       </div>
     </div>`;
     })
@@ -728,7 +768,7 @@ app.use('*', async (c, next) => {
   if (!usernameMatches || !passwordMatches) {
     c.header('WWW-Authenticate', 'Basic realm="OpenProtonSync", charset="UTF-8"');
     c.header('Cache-Control', 'no-store');
-    return c.text('Authentication required', 401);
+    return c.text(t('error.authRequired'), 401);
   }
   return next();
 });
@@ -791,7 +831,13 @@ async function completeWebAuthentication(
 }
 
 function webAuthErrorMessage(): string {
-  return 'Authentication failed. Check the supplied details and try again.';
+  return t('webAuth.error.generic');
+}
+
+/** Translation of webAuthConfigurationError, or null when web login is usable. */
+function webAuthConfigurationMessage(): string | null {
+  if (!webAuthConfigurationError(webAuthSettings)) return null;
+  return t(webAuthSettings.enabled ? 'webAuth.error.tokenTooShort' : 'webAuth.error.disabled');
 }
 
 /** Get controls scripts with all values injected */
@@ -859,7 +905,9 @@ async function composePage(
   const dryRunBannerContent = renderDryRunBanner(s.dryRun);
 
   return (
-    layoutHtml
+    translateTemplate(layoutHtml)
+      .replace('{{LANG}}', getUiLanguage())
+      .replace('{{I18N_SCRIPT}}', () => i18nScript())
       .replace('{{TITLE}}', options.title)
       .replace('{{HOME_TAB_CLASS}}', homeTabClass)
       .replace('{{CONTROLS_TAB_CLASS}}', controlsTabClass)
@@ -869,7 +917,7 @@ async function composePage(
       .replace('{{AUTH_STATUS_CONTENT}}', authStatusContent)
       .replace('{{SYNCING_STATUS_CONTENT}}', syncingStatusContent)
       .replace('{{DRY_RUN_BANNER_CONTENT}}', dryRunBannerContent)
-      .replace('{{CONTENT}}', contentHtml)
+      .replace('{{CONTENT}}', () => contentHtml)
       .replace('{{LAYOUT_SCRIPTS}}', layoutScriptsHtml)
       .replace('{{PAGE_SCRIPTS}}', options.pageScripts)
       // Replace icon placeholders with server-rendered SVGs
@@ -901,7 +949,7 @@ app.get('/', async (c) => {
   const s = snapshot();
 
   // Server-side render all home page fragments
-  const homeContent = homeHtml
+  const homeContent = translateTemplate(homeHtml)
     // A function: error messages may contain '$' replacement patterns.
     .replace('{{TWO_WAY_ERRORS_CONTENT}}', () => renderFragment(FRAG.twoWayErrors, s))
     .replace('{{STATS_CONTENT}}', renderFragment(FRAG.stats, s))
@@ -935,7 +983,7 @@ app.get('/controls', async (c) => {
   const isOnboarding = !getFlagData(FLAGS.ONBOARDING);
 
   // Server-side render stop-section fragment
-  let content = controlsHtml
+  let content = translateTemplate(controlsHtml)
     .replace('{{STOP_SECTION_CONTENT}}', renderFragment(FRAG.stopSection, s))
     .replace('{{CONTROLS_PAUSE_CONTENT}}', renderFragment(FRAG.controlsPauseButton, s));
 
@@ -961,7 +1009,7 @@ app.get('/controls', async (c) => {
         (currentConfig?.exclude_patterns ?? defaultConfig.exclude_patterns)
           .filter((entry) => entry.path === '/')
           .flatMap((entry) => entry.globs)
-          .join(', ') || 'None configured'
+          .join(', ') || t('dirs.noneExcluded')
       )
     )
     .replace(
@@ -980,6 +1028,10 @@ app.get('/controls', async (c) => {
     .replace('{{ICON_PLUS}}', icon('plus', 'w-4 h-4').toString())
     .replace('{{ICON_ARROW_RIGHT}}', icon('arrow-right', 'w-4 h-4').toString());
 
+  content = content
+    .replace('{{LANG_EN_SELECTED}}', getUiLanguage() === 'en' ? 'selected' : '')
+    .replace('{{LANG_FR_SELECTED}}', getUiLanguage() === 'fr' ? 'selected' : '');
+
   // Show/hide "no dirs" message based on whether we have sync dirs
   content = content.replace(
     'id="no-dirs-message" class="hidden',
@@ -995,7 +1047,7 @@ app.get('/controls', async (c) => {
   }
 
   const html = await composePage(layout, content, {
-    title: 'Controls - OpenProtonSync',
+    title: th('title.controls'),
     activeTab: 'controls',
     pageScripts: controlsScriptsWithValues(
       isOnboarding,
@@ -1010,7 +1062,7 @@ app.get('/controls', async (c) => {
 // Serve about page
 app.get('/about', async (c) => {
   const layout = getLayout();
-  let content = aboutHtml;
+  let content = translateTemplate(aboutHtml);
   // Inject version from package.json (embedded at build time)
   const pkg = await import('../../package.json');
   content = content.replace('{{VERSION}}', pkg.default.version);
@@ -1023,7 +1075,7 @@ app.get('/about', async (c) => {
   content = content.replace('{{HIDE_START_BUTTON}}', showStartButton ? '' : 'hidden');
 
   const html = await composePage(layout, content, {
-    title: 'About - OpenProtonSync',
+    title: th('title.about'),
     activeTab: 'about',
     pageScripts: aboutScriptsHtml,
   });
@@ -1116,9 +1168,9 @@ app.get('/api/complete-onboarding-controls-force', (c) => {
 app.post('/api/toggle-service', (c) => {
   if (isDocker()) {
     return c.html(StartOnLoginSection({ enabled: true, managedByDocker: true })!.toString(), 200, {
-      'HX-Trigger': JSON.stringify({
+      'HX-Trigger': hxTrigger({
         showToast: {
-          message: 'Container startup is managed by Docker Compose',
+          message: t('toast.dockerManaged'),
           type: 'info',
           duration: 3500,
         },
@@ -1178,8 +1230,8 @@ app.post('/api/signal/:signal', (c) => {
     });
     sendSignal('stop');
     return c.html('', 200, {
-      'HX-Trigger': JSON.stringify({
-        showToast: { message: 'Service stopping...', type: 'info', duration: 3000 },
+      'HX-Trigger': hxTrigger({
+        showToast: { message: t('toast.stopping'), type: 'info', duration: 3000 },
       }),
     });
   }
@@ -1230,19 +1282,19 @@ function normalizeSyncDirs(syncDirs: Config['sync_dirs']): Config['sync_dirs'] {
     const existing = saved.find((entry) => normalizeLocalRoot(entry.source_path) === sourcePath);
     const syncMode = dir.sync_mode || existing?.sync_mode || 'upload';
     if (!isSyncMode(syncMode)) {
-      throw new Error(`Invalid sync mode: ${String(syncMode)}`);
+      throw new Error(t('error.invalidSyncMode', { mode: String(syncMode) }));
     }
 
     try {
       statSync(sourcePath);
     } catch {
-      throw new Error(`Local path does not exist: ${sourcePath}`);
+      throw new Error(t('error.localPathMissing', { path: sourcePath }));
     }
 
     const overlap = findOverlappingSyncDir(sourcePath, normalized);
     if (overlap) {
       throw new Error(
-        `Local path overlaps an existing mapping: ${sourcePath} overlaps ${overlap.source_path}`
+        t('error.localPathOverlaps', { path: sourcePath, other: overlap.source_path })
       );
     }
 
@@ -1269,35 +1321,40 @@ app.post('/api/config', async (c) => {
 
     // Validate
     if (!Array.isArray(newConfig.sync_dirs)) {
-      return c.json({ error: 'sync_dirs must be an array' }, 400);
+      return c.json({ error: t('error.syncDirsArray') }, 400);
     }
     if (typeof newConfig.sync_concurrency !== 'number' || newConfig.sync_concurrency < 1) {
-      return c.json({ error: 'sync_concurrency must be a positive number' }, 400);
+      return c.json({ error: t('error.concurrency') }, 400);
     }
     newConfig.sync_dirs = normalizeSyncDirs(newConfig.sync_dirs);
     if (!Array.isArray(newConfig.exclude_patterns)) {
-      return c.json({ error: 'exclude_patterns must be an array' }, 400);
+      return c.json({ error: t('error.excludePatternsArray') }, 400);
     }
     for (const entry of newConfig.exclude_patterns) {
       if (!entry || typeof entry.path !== 'string' || !Array.isArray(entry.globs)) {
-        return c.json({ error: 'Invalid exclusion configuration' }, 400);
+        return c.json({ error: t('error.invalidExclusionConfig') }, 400);
       }
       entry.path = entry.path === '/' ? '/' : normalizeLocalRoot(entry.path);
       for (const glob of entry.globs) {
         if (typeof glob !== 'string') {
-          return c.json({ error: 'Exclusion patterns must be strings' }, 400);
+          return c.json({ error: t('error.exclusionStrings') }, 400);
         }
         const result = validateGlob(glob);
-        if (!result.valid) throw new Error(`Invalid exclusion "${glob}": ${result.error}`);
+        if (!result.valid) {
+          throw new Error(t('error.invalidExclusion', { glob, message: String(result.error) }));
+        }
       }
     }
+
+    // Forget the two-way baselines this change ends, even if the service is stopped.
+    purgeStaleTwoWayBaselines(newConfig.sync_dirs);
 
     // Write to config file
     await Bun.write(CONFIG_FILE, JSON.stringify(newConfig, null, 2));
     chownToEffectiveUser(CONFIG_FILE);
 
     // Update local state
-    currentConfig = newConfig;
+    applyConfig(newConfig);
 
     // Mark as onboarded (shows home tab)
     setFlag(FLAGS.ONBOARDING, ONBOARDING_STATE.COMPLETED);
@@ -1306,6 +1363,30 @@ app.post('/api/config', async (c) => {
     sendSignal(CONFIG_CHECK_SIGNAL);
 
     return c.json({ success: true, config: newConfig });
+  } catch (err) {
+    return c.json({ error: (err as Error).message }, 500);
+  }
+});
+
+/**
+ * Change the dashboard language. Only that key of the saved file is rewritten, so that nothing
+ * else (sync modes in particular) is normalised or replaced by what this process last received.
+ */
+app.post('/api/language', async (c) => {
+  try {
+    const { language } = (await c.req.json()) as { language?: unknown };
+    if (!isUiLanguage(language)) return c.json({ error: t('error.unknownLanguage') }, 400);
+
+    const saved: object = existsSync(CONFIG_FILE)
+      ? (JSON.parse(readFileSync(CONFIG_FILE, 'utf-8')) as object)
+      : (currentConfig ?? defaultConfig);
+    await Bun.write(CONFIG_FILE, JSON.stringify({ ...saved, ui_language: language }, null, 2));
+    chownToEffectiveUser(CONFIG_FILE);
+
+    if (currentConfig) applyConfig({ ...currentConfig, ui_language: language });
+    else setUiLanguage(language);
+    sendSignal(CONFIG_CHECK_SIGNAL);
+    return c.json({ success: true, language });
   } catch (err) {
     return c.json({ error: (err as Error).message }, 500);
   }
@@ -1323,13 +1404,13 @@ app.post('/api/dashboard-auth', async (c) => {
     const password = body.password ?? '';
 
     if (enabled && username.length < 3) {
-      return c.json({ error: 'Username must contain at least 3 characters' }, 400);
+      return c.json({ error: t('error.usernameTooShort') }, 400);
     }
     if (enabled && !currentConfig?.dashboard_auth && password.length < 12) {
-      return c.json({ error: 'Password must contain at least 12 characters' }, 400);
+      return c.json({ error: t('error.passwordTooShort') }, 400);
     }
     if (enabled && password && password.length < 12) {
-      return c.json({ error: 'New password must contain at least 12 characters' }, 400);
+      return c.json({ error: t('error.newPasswordTooShort') }, 400);
     }
 
     const newConfig: Config = {
@@ -1346,7 +1427,7 @@ app.post('/api/dashboard-auth', async (c) => {
     };
     await Bun.write(CONFIG_FILE, JSON.stringify(newConfig, null, 2));
     chownToEffectiveUser(CONFIG_FILE);
-    currentConfig = newConfig;
+    applyConfig(newConfig);
     sendSignal(CONFIG_CHECK_SIGNAL);
     return c.json({ success: true, enabled, username });
   } catch (err) {
@@ -1370,8 +1451,8 @@ app.post('/api/add-directory', async (c) => {
     if (!sourcePathInput) {
       return c.html('', 400, {
         'HX-Reswap': 'none',
-        'HX-Trigger': JSON.stringify({
-          showToast: { message: 'Local path is required', type: 'error' },
+        'HX-Trigger': hxTrigger({
+          showToast: { message: t('error.localPathRequired'), type: 'error' },
         }),
       });
     }
@@ -1379,11 +1460,13 @@ app.post('/api/add-directory', async (c) => {
     const sourcePath = normalizeLocalRoot(sourcePathInput);
     const remoteRoot = normalizeRemoteRoot(remoteRootInput);
     if (!isSyncMode(syncModeInput)) {
-      throw new Error(`Invalid sync mode: ${syncModeInput}`);
+      throw new Error(t('error.invalidSyncMode', { mode: syncModeInput }));
     }
     for (const glob of excludeGlobs) {
       const result = validateGlob(glob);
-      if (!result.valid) throw new Error(`Invalid exclusion "${glob}": ${result.error}`);
+      if (!result.valid) {
+        throw new Error(t('error.invalidExclusion', { glob, message: String(result.error) }));
+      }
     }
 
     // Validate local path exists on filesystem (works for both files and directories)
@@ -1397,8 +1480,8 @@ app.post('/api/add-directory', async (c) => {
     if (!pathExists) {
       return c.html('', 400, {
         'HX-Reswap': 'none',
-        'HX-Trigger': JSON.stringify({
-          showToast: { message: `Local path does not exist: ${sourcePath}`, type: 'error' },
+        'HX-Trigger': hxTrigger({
+          showToast: { message: t('error.localPathMissing', { path: sourcePath }), type: 'error' },
         }),
       });
     }
@@ -1408,9 +1491,9 @@ app.post('/api/add-directory', async (c) => {
     if (overlap) {
       return c.html('', 400, {
         'HX-Reswap': 'none',
-        'HX-Trigger': JSON.stringify({
+        'HX-Trigger': hxTrigger({
           showToast: {
-            message: `Path overlaps existing mapping: ${overlap.source_path}`,
+            message: t('error.pathOverlaps', { path: overlap.source_path }),
             type: 'error',
           },
         }),
@@ -1427,7 +1510,7 @@ app.post('/api/add-directory', async (c) => {
     if (conflict) {
       return c.html('', 400, {
         'HX-Reswap': 'none',
-        'HX-Trigger': JSON.stringify({ showToast: { message: conflict, type: 'error' } }),
+        'HX-Trigger': hxTrigger({ showToast: { message: conflict, type: 'error' } }),
       });
     }
     const newConfig: Config = {
@@ -1443,7 +1526,7 @@ app.post('/api/add-directory', async (c) => {
     // Write to config file
     await Bun.write(CONFIG_FILE, JSON.stringify(newConfig, null, 2));
     chownToEffectiveUser(CONFIG_FILE);
-    currentConfig = newConfig;
+    applyConfig(newConfig);
 
     // Signal config reload
     sendSignal(CONFIG_CHECK_SIGNAL);
@@ -1451,7 +1534,7 @@ app.post('/api/add-directory', async (c) => {
     // Return updated list HTML + trigger events to close modal, sync JS state, and show toast
     const html = renderSyncDirsHtml(newConfig.sync_dirs, newConfig);
     return c.html(html, 200, {
-      'HX-Trigger': JSON.stringify({
+      'HX-Trigger': hxTrigger({
         'dir-added': {
           dirs: newConfig.sync_dirs.map((dir) => ({
             ...dir,
@@ -1459,14 +1542,17 @@ app.post('/api/add-directory', async (c) => {
           })),
         },
         'close-modal': true,
-        showToast: { message: 'Config updated', type: 'success' },
+        showToast: { message: t('toast.configUpdated'), type: 'success' },
       }),
     });
   } catch (err) {
     return c.html('', 500, {
       'HX-Reswap': 'none',
-      'HX-Trigger': JSON.stringify({
-        showToast: { message: `Error: ${(err as Error).message}`, type: 'error' },
+      'HX-Trigger': hxTrigger({
+        showToast: {
+          message: t('error.generic', { message: (err as Error).message }),
+          type: 'error',
+        },
       }),
     });
   }
@@ -1481,34 +1567,34 @@ app.use('/api/web-auth/*', async (c, next) => {
   c.header('Vary', 'Origin, Sec-Fetch-Site');
 
   if (c.req.method === 'POST') {
-    const configurationError = webAuthConfigurationError(webAuthSettings);
+    const configurationError = webAuthConfigurationMessage();
     if (configurationError) return c.json({ error: configurationError }, 503);
 
     const info = getWebAuthRequestInfo(c.req.raw);
     if (!isTransportAllowed(info, webAuthSettings)) {
-      return c.json({ error: 'Web login requires localhost or HTTPS.' }, 403);
+      return c.json({ error: t('webAuth.error.https') }, 403);
     }
     if (!isSameOriginWebAuthRequest(info, webAuthSettings)) {
-      return c.json({ error: 'Request origin could not be verified.' }, 403);
+      return c.json({ error: t('webAuth.error.origin') }, 403);
     }
     if (!c.req.header('content-type')?.toLowerCase().startsWith('application/json')) {
-      return c.json({ error: 'Only JSON requests are accepted.' }, 415);
+      return c.json({ error: t('webAuth.error.jsonOnly') }, 415);
     }
     const contentLength = Number(c.req.header('content-length') || 0);
-    if (contentLength > 16_384) return c.json({ error: 'Request is too large.' }, 413);
+    if (contentLength > 16_384) return c.json({ error: t('webAuth.error.tooLarge') }, 413);
   }
 
   await next();
 });
 
 app.get('/api/web-auth/capabilities', (c) => {
-  const configurationError = webAuthConfigurationError(webAuthSettings);
+  const configurationError = webAuthConfigurationMessage();
   const transportAllowed = isTransportAllowed(getWebAuthRequestInfo(c.req.raw), webAuthSettings);
   return c.json({
     enabled: !configurationError,
     available: !configurationError && transportAllowed,
     transportSecure: transportAllowed,
-    reason: configurationError || (transportAllowed ? null : 'Open this dashboard via HTTPS.'),
+    reason: configurationError || (transportAllowed ? null : t('webAuth.error.openHttps')),
   });
 });
 
@@ -1518,7 +1604,7 @@ app.post('/api/web-auth/login', async (c) => {
   if (!webAuthRateLimiter.isAllowed(limiterKey)) {
     const retryAfter = webAuthRateLimiter.retryAfterSeconds(limiterKey);
     c.header('Retry-After', String(retryAfter));
-    return c.json({ error: `Too many attempts. Try again in ${retryAfter} seconds.` }, 429);
+    return c.json({ error: t('webAuth.error.rateLimited', { seconds: retryAfter }) }, 429);
   }
 
   let body: Record<string, unknown>;
@@ -1528,7 +1614,7 @@ app.post('/api/web-auth/login', async (c) => {
     body = parsed as Record<string, unknown>;
   } catch {
     webAuthRateLimiter.recordFailure(limiterKey);
-    return c.json({ error: 'Invalid request.' }, 400);
+    return c.json({ error: t('webAuth.error.invalidRequest') }, 400);
   }
 
   const accessToken = typeof body.accessToken === 'string' ? body.accessToken : '';
@@ -1577,7 +1663,7 @@ app.post('/api/web-auth/challenge', async (c) => {
   if (!webAuthRateLimiter.isAllowed(limiterKey)) {
     const retryAfter = webAuthRateLimiter.retryAfterSeconds(limiterKey);
     c.header('Retry-After', String(retryAfter));
-    return c.json({ error: `Too many attempts. Try again in ${retryAfter} seconds.` }, 429);
+    return c.json({ error: t('webAuth.error.rateLimited', { seconds: retryAfter }) }, 429);
   }
 
   let body: Record<string, unknown>;
@@ -1587,7 +1673,7 @@ app.post('/api/web-auth/challenge', async (c) => {
     body = parsed as Record<string, unknown>;
   } catch {
     webAuthRateLimiter.recordFailure(limiterKey);
-    return c.json({ error: 'Invalid request.' }, 400);
+    return c.json({ error: t('webAuth.error.invalidRequest') }, 400);
   }
 
   const accessToken = typeof body.accessToken === 'string' ? body.accessToken : '';
@@ -1604,7 +1690,7 @@ app.post('/api/web-auth/challenge', async (c) => {
   const challenge = pendingWebAuth.get(challengeId);
   if (!challenge || challenge.clientAddress !== limiterKey) {
     webAuthRateLimiter.recordFailure(limiterKey);
-    return c.json({ error: 'The login session expired. Start again.' }, 410);
+    return c.json({ error: t('webAuth.error.expired') }, 410);
   }
 
   try {

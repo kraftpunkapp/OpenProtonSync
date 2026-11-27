@@ -1,4 +1,5 @@
 import type { FC } from 'hono/jsx';
+import { t } from '../../i18n/index.js';
 
 export const WelcomeModal: FC = () => {
   return (
@@ -34,15 +35,13 @@ export const WelcomeModal: FC = () => {
 
         {/* Title */}
         <h2 class="text-2xl text-white text-center mb-3">
-          Welcome to <span class="font-bold">OpenProtonSync</span>
+          {t('welcome.title')} <span class="font-bold">OpenProtonSync</span>
         </h2>
 
         {/* Description */}
-        <p class="text-gray-400 text-sm text-center mb-2">
-          Configure safe upload-only or opt-in two-way beta mappings from one dashboard.
-        </p>
+        <p class="text-gray-400 text-sm text-center mb-2">{t('welcome.text')}</p>
         <p class="text-gray-400 text-sm text-center mb-6">
-          Access it anytime at <span class="text-proton font-mono">localhost:4242</span>
+          {t('welcome.access')} <span class="text-proton font-mono">localhost:4242</span>
         </p>
 
         {/* Action */}
@@ -52,7 +51,7 @@ export const WelcomeModal: FC = () => {
             onclick="document.getElementById('welcome-modal').remove()"
             class="px-6 py-2.5 bg-proton hover:bg-proton-dark text-white text-sm font-medium rounded-lg transition-colors"
           >
-            Configure backup
+            {t('welcome.configure')}
           </button>
         </div>
       </div>

@@ -18,6 +18,7 @@ import { chownToEffectiveUser } from '../paths.js';
 import { validateGlob, clearRegexCache } from '../sync/exclusions.js';
 import { findOverlappingSyncDir, normalizeLocalRoot, normalizeRemoteRoot } from '../sync/paths.js';
 import { findRemoteRootConflict } from '../sync/syncMode.js';
+import { purgeStaleTwoWayBaselines } from '../sync/staleBaseline.js';
 
 // ============================================================================
 // Base Config Command
@@ -92,6 +93,9 @@ export function loadConfigRaw(): Record<string, unknown> {
  * Save config file and notify running service
  */
 export function saveConfigRaw(config: Record<string, unknown>): void {
+  // Before saving, and even while the service is stopped: a mapping may leave two-way and come
+  // back before the service sees it, and the local deletes made meanwhile must not be replayed.
+  purgeStaleTwoWayBaselines(config.sync_dirs);
   ensureConfigDir();
   writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
   chownToEffectiveUser(CONFIG_FILE);

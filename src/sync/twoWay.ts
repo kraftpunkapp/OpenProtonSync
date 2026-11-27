@@ -24,6 +24,7 @@ import { deleteNodeMapping, setNodeMapping } from './nodes.js';
 import { enqueueJob, requeueBlockedJobs } from './queue.js';
 import { allowsRemoteDelete } from './syncMode.js';
 import { markRemoteApplication } from './remoteEcho.js';
+import { purgeStaleTwoWayBaselines } from './staleBaseline.js';
 import { clearTwoWayError, listTwoWayErrors, setTwoWayError } from './twoWayStatus.js';
 
 const REMOTE_RECONCILE_INTERVAL_MS = 15 * 60 * 1000;
@@ -1224,6 +1225,9 @@ export async function startTwoWaySync(
   let stopped = false;
   const isStopped = () => stopped || Boolean(signal?.aborted);
 
+  // A baseline kept from before a mode or Drive folder change would turn local deletes made
+  // meanwhile into remote deletes.
+  if (!dryRun) purgeStaleTwoWayBaselines(config.sync_dirs);
   const mappings = config.sync_dirs.filter((dir) => dir.sync_mode === 'two_way');
   const mappedPaths = new Set(mappings.map((dir) => dir.source_path));
   for (const { sourcePath } of listTwoWayErrors()) {

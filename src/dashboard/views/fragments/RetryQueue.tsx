@@ -2,6 +2,7 @@ import type { FC } from 'hono/jsx';
 import type { DashboardJob } from './types.js';
 import { formatPath } from './utils.js';
 import { Icon } from './Icon.js';
+import { t } from '../../i18n/index.js';
 
 type Props = {
   jobs: DashboardJob[];
@@ -19,7 +20,7 @@ export const RetryQueue: FC<Props> = ({ jobs, count, limit }) => {
       <div class="px-5 py-4 border-b border-gray-700 flex justify-between items-center bg-gray-800/50 backdrop-blur rounded-t-xl min-h-[56px]">
         <h2 class="text-sm font-semibold text-gray-100 uppercase tracking-wider flex items-center gap-2">
           <span class="w-2 h-2 rounded-full bg-orange-500"></span>
-          Retry Queue
+          {t('retry.title')}
         </h2>
         <div class="flex items-center gap-3">
           {jobs.length > 0 ? (
@@ -30,12 +31,12 @@ export const RetryQueue: FC<Props> = ({ jobs, count, limit }) => {
               class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-gray-900 border border-orange-500/30 hover:border-orange-500/50 hover:bg-orange-500/10 transition-colors cursor-pointer"
             >
               <Icon name="refresh-cw" class="h-3 w-3 text-orange-400" />
-              <span class="text-xs font-medium text-orange-400">Retry All Now</span>
+              <span class="text-xs font-medium text-orange-400">{t('retry.allNow')}</span>
             </button>
           ) : (
             <div class="h-7"></div>
           )}
-          <span class="text-xs font-mono text-gray-500">{count} items</span>
+          <span class="text-xs font-mono text-gray-500">{t('queue.items', { count })}</span>
         </div>
       </div>
 
@@ -44,7 +45,7 @@ export const RetryQueue: FC<Props> = ({ jobs, count, limit }) => {
         {displayJobs.length === 0 ? (
           <div class="h-full flex flex-col items-center justify-center text-gray-500 space-y-2">
             <Icon name="circle-check" class="w-10 h-10 opacity-20" />
-            <p class="text-sm">No scheduled retries</p>
+            <p class="text-sm">{t('retry.empty')}</p>
           </div>
         ) : (
           <div class="space-y-1">
@@ -80,7 +81,7 @@ export const RetryQueue: FC<Props> = ({ jobs, count, limit }) => {
       {isTruncated && (
         <div class="px-5 py-2 border-t border-gray-700 bg-gray-800/30">
           <span class="text-xs text-gray-500">
-            Showing {displayJobs.length} of {count}
+            {t('queue.showing', { shown: displayJobs.length, count })}
           </span>
         </div>
       )}

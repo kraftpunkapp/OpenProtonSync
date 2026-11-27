@@ -103,19 +103,19 @@
       const now = Date.now();
       const diffMs = retryTime - now;
       if (diffMs <= 0) {
-        el.textContent = 'now';
+        el.textContent = t('countdown.now');
       } else {
         const totalSecs = Math.ceil(diffMs / 1000);
         const days = Math.floor(totalSecs / 86400);
         const hours = Math.floor((totalSecs % 86400) / 3600);
         const mins = Math.floor((totalSecs % 3600) / 60);
         const secs = totalSecs % 60;
-        let text = 'in ';
-        if (days > 0) text += days + 'd ';
-        if (hours > 0) text += hours + 'h ';
-        if (mins > 0) text += mins + 'm ';
-        if (secs > 0 || totalSecs === 0) text += secs + 's';
-        el.textContent = text.trim();
+        const parts = [];
+        if (days > 0) parts.push(t('duration.days', { count: days }));
+        if (hours > 0) parts.push(t('duration.hours', { count: hours }));
+        if (mins > 0) parts.push(t('duration.minutes', { count: mins }));
+        if (secs > 0 || totalSecs === 0) parts.push(t('duration.seconds', { count: secs }));
+        el.textContent = t('countdown.in', { duration: parts.join(' ') });
       }
     });
   }

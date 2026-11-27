@@ -38,6 +38,18 @@ export type SyncMode = 'upload' | 'upload_add' | 'two_way';
 
 export const SYNC_MODES: readonly SyncMode[] = ['upload', 'upload_add', 'two_way'];
 
+/** Language of the web dashboard. The command line and the logs stay in English. */
+export type UiLanguage = 'en' | 'fr';
+
+export const UI_LANGUAGES: readonly UiLanguage[] = ['en', 'fr'];
+
+/** Used when the configuration does not set a language. */
+export const DEFAULT_UI_LANGUAGE: UiLanguage = 'fr';
+
+export function isUiLanguage(value: unknown): value is UiLanguage {
+  return (UI_LANGUAGES as readonly unknown[]).includes(value);
+}
+
 export interface ExcludePattern {
   path: string; // "/" for global (all sync dirs), or absolute path
   globs: string[];
@@ -64,6 +76,7 @@ export interface Config {
   dashboard_port: number;
   dashboard_auth?: DashboardAuth;
   exclude_patterns: ExcludePattern[];
+  ui_language?: UiLanguage;
 }
 
 /** Config keys that can be watched for changes */
@@ -191,6 +204,12 @@ function parseConfig(throwOnError: boolean): Config | null {
       if (throwOnError) throw new Error(msg);
       logger.error(msg);
       return null;
+    }
+
+    // A display preference must never prevent the configuration from loading.
+    if (config.ui_language !== undefined && !isUiLanguage(config.ui_language)) {
+      logger.warn(`Unknown ui_language "${String(config.ui_language)}", using "en"`);
+      config.ui_language = 'en';
     }
 
     // User-configurable exclusions start empty. Remove the exact automatically generated list
@@ -342,6 +361,7 @@ function reloadConfig(): void {
     'dashboard_port',
     'dashboard_auth',
     'exclude_patterns',
+    'ui_language',
   ];
   for (const key of keys) {
     if (!isEqual(oldConfig[key], newConfig[key])) {

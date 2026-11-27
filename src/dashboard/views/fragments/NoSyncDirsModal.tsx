@@ -1,5 +1,6 @@
 import type { FC } from 'hono/jsx';
 import { Icon } from './Icon.js';
+import { t } from '../../i18n/index.js';
 
 interface NoSyncDirsModalProps {
   redirectUrl?: string;
@@ -21,13 +22,10 @@ export const NoSyncDirsModal: FC<NoSyncDirsModalProps> = ({ redirectUrl }) => {
           <div class="flex items-center justify-center w-10 h-10 bg-yellow-500/20 rounded-full">
             <Icon name="alert-triangle" class="w-5 h-5 text-yellow-500" />
           </div>
-          <h3 class="text-lg font-semibold text-white">No Sync Directories</h3>
+          <h3 class="text-lg font-semibold text-white">{t('noDirs.title')}</h3>
         </div>
 
-        <p class="text-gray-300 text-sm mb-6">
-          No sync directories configured. Nothing will be synced until you add at least one
-          directory.
-        </p>
+        <p class="text-gray-300 text-sm mb-6">{t('noDirs.text')}</p>
 
         {/* Button */}
         <div class="flex justify-end">
@@ -36,7 +34,7 @@ export const NoSyncDirsModal: FC<NoSyncDirsModalProps> = ({ redirectUrl }) => {
             onclick={okAction}
             class="px-4 py-2 bg-proton hover:bg-proton-dark text-white text-sm font-medium rounded-lg transition-colors"
           >
-            OK
+            {t('action.ok')}
           </button>
         </div>
       </div>
