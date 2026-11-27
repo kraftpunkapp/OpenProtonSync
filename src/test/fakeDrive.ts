@@ -122,8 +122,9 @@ export class FakeDriveClient implements ProtonDriveClient {
 
   async *iterateFolderChildren(folderUid: string): AsyncIterable<NodeResult> {
     const folder = this.requireNode(folderUid);
-    if (this.failListingOf.has(this.pathOf(folder))) {
-      yield { ok: false, error: new Error(`Listing failed: ${this.pathOf(folder)}`) };
+    const path = this.pathOf(folder);
+    if ([...this.failListingOf].some((failing) => normalizeRemoteRoot(failing) === path)) {
+      yield { ok: false, error: new Error(`Listing failed: ${path}`) };
       return;
     }
     for (const child of this.childrenOf(folderUid)) {
@@ -207,6 +208,9 @@ export class FakeDriveClient implements ProtonDriveClient {
     const file = this.requireNode(nodeUid);
     if (file.type !== 'file') throw new Error(`Not a file: ${nodeUid}`);
     return this.uploader(metadata, (content, modificationTime) => {
+      if (this.nodes.get(nodeUid) !== file || this.isTrashed(file)) {
+        throw new Error(`File is no longer available: ${nodeUid}`);
+      }
       file.mediaType = metadata.mediaType;
       return { file, revision: this.addRevision(file, content, modificationTime) };
     });

@@ -10,9 +10,9 @@
  * - Files created are chowned to the original user
  */
 
-import { chownSync, cpSync, existsSync, mkdirSync } from 'fs';
-import { homedir } from 'os';
-import { join } from 'path';
+import { chownSync, cpSync, existsSync, mkdirSync, realpathSync } from 'fs';
+import { homedir, tmpdir } from 'os';
+import { basename, dirname, join, resolve, sep } from 'path';
 
 // Lazy logger import to avoid circular dependency during initialization
 // (logger.ts -> db/index.ts -> paths.ts -> logger.ts)
@@ -42,9 +42,32 @@ const DEFAULT_GID = 1000;
 const APP_DIRECTORY_NAME = 'openprotonsync';
 const LEGACY_APP_DIRECTORY_NAME = 'proton-drive-sync';
 
+/** Real path of the closest existing ancestor, followed by the missing segments. */
+function resolveExistingPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(resolveExistingPath(parent), basename(path));
+  }
+}
+
+/** Whether a path, existing or not, is inside the system temporary directory. */
+export function isTemporaryPath(path: string): boolean {
+  const root = resolveExistingPath(resolve(tmpdir()));
+  return resolveExistingPath(resolve(path)).startsWith(`${root}${sep}`);
+}
+
 /** Copy legacy data once so upgrades continue with the renamed application directories. */
 function resolveRenamedDirectory(parent: string): string {
   const target = join(parent, APP_DIRECTORY_NAME);
+  // Fail before anything is copied, created or opened: tests must never reach real data.
+  if (process.env.NODE_ENV === 'test' && !isTemporaryPath(target)) {
+    throw new Error(
+      `Refusing to use non-temporary directory ${target} during tests: ` +
+        'run "bun test" from the repo root'
+    );
+  }
   const legacy = join(parent, LEGACY_APP_DIRECTORY_NAME);
   if (!existsSync(target) && existsSync(legacy)) {
     try {

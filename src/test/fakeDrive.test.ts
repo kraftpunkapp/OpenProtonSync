@@ -116,6 +116,31 @@ describe('FakeDriveClient', () => {
     expect(results.map((result) => result.ok)).toEqual([false]);
   });
 
+  test('failListingOf entries are normalized', async () => {
+    drive.putFile('/A/b.txt', 'x');
+    drive.failListingOf.add('A/');
+    const [folder] = await listChildren(drive, await rootUid(drive));
+    const results = await listChildren(drive, folder.value!.uid);
+    expect(results.map((result) => result.ok)).toEqual([false]);
+  });
+
+  test('a new revision fails if the file was trashed or removed meanwhile', async () => {
+    const metadata = { mediaType: 'text/plain', expectedSize: 1 };
+    const trashed = drive.putFile('/A/trashed.txt', 'x');
+    const removed = drive.putFile('/A/removed.txt', 'x');
+    const uploaders = [
+      await drive.getFileRevisionUploader(trashed, metadata),
+      await drive.getFileRevisionUploader(removed, metadata),
+    ];
+    for await (const result of drive.trashNodes([trashed])) expect(result.ok).toBe(true);
+    drive.removeNode('/A/removed.txt');
+
+    for (const uploader of uploaders) {
+      const controller = await uploader.uploadFromStream(new Blob(['y']).stream(), []);
+      await expect(controller.completion()).rejects.toThrow('no longer available');
+    }
+  });
+
   test('createNode uploads a file, then a new revision of it', async () => {
     const localPath = join(makeTempDir(), 'note.txt');
     writeFileSync(localPath, 'first');
