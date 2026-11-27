@@ -7,6 +7,7 @@
 
 import type { Config } from '../config.js';
 import type { SyncEventType } from '../db/schema.js';
+import type { StorageQuota } from '../proton/quota.js';
 
 // ============================================================================
 // Shared Types (used by both parent and child)
@@ -70,8 +71,19 @@ export interface HeartbeatMessage {
   type: 'heartbeat';
 }
 
+/** Storage quota message sent each time the quota is read */
+export interface QuotaMessage {
+  type: 'quota';
+  quota: StorageQuota;
+}
+
 /** Union of all messages parent can send to child */
-export type ParentMessage = ConfigMessage | JobRefreshMessage | StatusMessage | HeartbeatMessage;
+export type ParentMessage =
+  | ConfigMessage
+  | JobRefreshMessage
+  | StatusMessage
+  | HeartbeatMessage
+  | QuotaMessage;
 
 // ============================================================================
 // Child → Parent Messages (sent via stdout)

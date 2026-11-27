@@ -58,6 +58,7 @@ import {
   parseMessage,
 } from './ipc.js';
 import type { Config, SyncMode } from '../config.js';
+import type { StorageQuota } from '../proton/quota.js';
 import { dictionary, getUiLanguage, setUiLanguage, t, uiLocale } from './i18n/index.js';
 import type { TranslationKey } from './i18n/index.js';
 
@@ -78,6 +79,7 @@ import { NoSyncDirsModal } from './views/fragments/NoSyncDirsModal.js';
 import { StartOnLoginSection } from './views/fragments/StartOnLoginSection.js';
 import { WelcomeModal } from './views/fragments/WelcomeModal.js';
 import { TwoWayErrors } from './views/fragments/TwoWayErrors.js';
+import { StorageBar } from './views/fragments/StorageBar.js';
 import { icon } from './views/fragments/Icon.js';
 import { createOrderedWriter } from './sse-writer.js';
 
@@ -123,6 +125,7 @@ export const FRAG = {
   configInfo: 'config-info',
   welcomeModal: 'welcome-modal',
   twoWayErrors: 'two-way-errors',
+  storageBar: 'storage-bar',
 } as const;
 
 export type FragmentKey = (typeof FRAG)[keyof typeof FRAG];
@@ -143,6 +146,7 @@ export type DashboardSnapshot = {
   dryRun: boolean;
   config: Config | null;
   twoWayErrors: TwoWayError[];
+  quota: StorageQuota | null;
 };
 
 export function snapshot(): DashboardSnapshot {
@@ -158,6 +162,7 @@ export function snapshot(): DashboardSnapshot {
     dryRun: isDryRun,
     config: currentConfig,
     twoWayErrors: listTwoWayErrors(),
+    quota: currentQuota,
   };
 }
 
@@ -183,17 +188,25 @@ try {
 const stateDiffEvents = new EventEmitter();
 const statusEvents = new EventEmitter();
 const heartbeatEvents = new EventEmitter();
+const quotaEvents = new EventEmitter();
 
 // Current status (for API endpoint)
 let currentAuthStatus: AuthStatusUpdate = { status: 'unauthenticated' };
 let currentSyncStatus: SyncStatus = 'disconnected';
 let currentConfig: Config | null = null;
+let currentQuota: StorageQuota | null = null;
 let loggedAuthUser: string | null = null; // Track logged auth to avoid duplicate logs
 
 /** Adopt a configuration; the dashboard renders in its language from then on. */
 export function applyConfig(config: Config | null): void {
   currentConfig = config;
   setUiLanguage(config?.ui_language);
+}
+
+/** Adopt a storage quota and push it to the open pages. */
+export function applyQuota(quota: StorageQuota | null): void {
+  currentQuota = quota;
+  quotaEvents.emit('quota');
 }
 
 interface RequestConnection {
@@ -270,6 +283,8 @@ async function readParentMessages(): Promise<void> {
       });
     } else if (msg.type === 'heartbeat') {
       heartbeatEvents.emit('heartbeat');
+    } else if (msg.type === 'quota') {
+      applyQuota(msg.quota);
     }
   }
 
@@ -712,6 +727,8 @@ export function renderFragment(key: FragmentKey, s: DashboardSnapshot): string {
       return renderWelcomeModal();
     case FRAG.twoWayErrors:
       return renderTwoWayErrors(s.twoWayErrors, s.config);
+    case FRAG.storageBar:
+      return StorageBar({ quota: s.quota })!.toString();
     default:
       return '';
   }
@@ -952,6 +969,7 @@ app.get('/', async (c) => {
   const homeContent = translateTemplate(homeHtml)
     // A function: error messages may contain '$' replacement patterns.
     .replace('{{TWO_WAY_ERRORS_CONTENT}}', () => renderFragment(FRAG.twoWayErrors, s))
+    .replace('{{STORAGE_BAR_CONTENT}}', renderFragment(FRAG.storageBar, s))
     .replace('{{STATS_CONTENT}}', renderFragment(FRAG.stats, s))
     .replace('{{CONFIG_INFO_CONTENT}}', renderFragment(FRAG.configInfo, s))
     .replace('{{PENDING_QUEUE_CONTENT}}', renderFragment(FRAG.pendingQueue, s))
@@ -1748,6 +1766,7 @@ app.get('/api/events', async (c) => {
     const initialSnapshot = snapshot();
 
     await pushFragments(stream, initialSnapshot, [
+      FRAG.storageBar,
       FRAG.stats,
       FRAG.auth,
       FRAG.paused,
@@ -1827,7 +1846,12 @@ app.get('/api/events', async (c) => {
       enqueueWrite(() => stream.writeSSE({ event: 'heartbeat', data: '' }));
     };
 
+    const onQuota = () => {
+      enqueueWrite(() => pushFragments(stream, snapshot(), [FRAG.storageBar]));
+    };
+
     stateDiffEvents.on('job_refresh', onJobRefresh);
+    quotaEvents.on('quota', onQuota);
     statusEvents.on('status', onStatus);
     heartbeatEvents.on('heartbeat', onHeartbeat);
 
@@ -1835,6 +1859,7 @@ app.get('/api/events', async (c) => {
       orderedWriter.close();
       if (fragmentDebounceTimer) clearTimeout(fragmentDebounceTimer);
       stateDiffEvents.off('job_refresh', onJobRefresh);
+      quotaEvents.off('quota', onQuota);
       statusEvents.off('status', onStatus);
       heartbeatEvents.off('heartbeat', onHeartbeat);
     });

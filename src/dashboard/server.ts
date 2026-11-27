@@ -10,6 +10,7 @@ import { jobEvents, type JobEvent } from '../sync/queue.js';
 import { twoWayStatusEvents } from '../sync/twoWayStatus.js';
 import { logger } from '../logger.js';
 import type { Config } from '../config.js';
+import type { StorageQuota } from '../proton/quota.js';
 import {
   type AuthStatusUpdate,
   type SyncStatus,
@@ -46,6 +47,7 @@ let currentAuthStatus: AuthStatusUpdate = { status: 'unauthenticated' };
 let lastSentStatus: DashboardStatus | null = null;
 let lastSyncHeartbeat: number = 0;
 let lastPausedState = false;
+let currentQuota: StorageQuota | null = null;
 
 // Batching state for job events (reduces IPC flood during high-throughput sync)
 let refreshPending = false;
@@ -118,6 +120,7 @@ async function readChildMessages(stdout: ReadableStream<Uint8Array>): Promise<vo
 
           // Send initial status when dashboard is ready
           sendStatusToDashboard();
+          if (currentQuota) sendToChild({ type: 'quota', quota: currentQuota });
 
           // Start heartbeat loop to continuously send status
           if (heartbeatInterval) {
@@ -212,6 +215,14 @@ export function startDashboard(config: Config, dryRun = false): void {
  */
 export function sendConfigToDashboard(config: Config, dryRun: boolean): void {
   sendToChild({ type: 'config', config, dryRun });
+}
+
+/**
+ * Send the storage quota to the dashboard subprocess, which also gets it once ready.
+ */
+export function sendQuotaToDashboard(quota: StorageQuota): void {
+  currentQuota = quota;
+  sendToChild({ type: 'quota', quota });
 }
 
 /**

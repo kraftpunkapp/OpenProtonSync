@@ -37,6 +37,11 @@ export const fr: Record<keyof typeof en, string> = {
   'home.liveUpdates': 'Mises à jour en direct',
   'home.activityLog': 'Journal d’activité',
   'home.waitingForEvents': 'En attente d’événements…',
+  // Storage
+  'storage.title': 'Espace Proton Drive',
+  'storage.used': '{used} utilisés sur {total}',
+  'storage.free': '{free} libres',
+  'storage.unavailable': 'Pas encore disponible',
   // Queues
   'stats.waiting': 'En attente',
   'stats.remoteActivity': 'Activité distante',
