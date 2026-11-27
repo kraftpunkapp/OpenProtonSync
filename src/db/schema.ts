@@ -156,3 +156,12 @@ export const remoteSyncState = sqliteTable(
     index('idx_remote_sync_state_source').on(table.sourcePath),
   ]
 );
+
+/** Last Drive event whose changes were reconciled, per tree event scope. */
+export const eventCursor = sqliteTable('event_cursor', {
+  scopeId: text('scope_id').primaryKey(),
+  eventId: text('event_id').notNull(),
+  updatedAt: integer('updated_at', { mode: 'timestamp' })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});

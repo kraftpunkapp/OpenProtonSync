@@ -17,6 +17,7 @@ import type { StoredCredentials } from '../keychain.js';
 import type { ProtonDriveClient, ApiError } from '../proton/types.js';
 import { logger } from '../logger.js';
 import { adaptSdkClient } from '../proton/sdkAdapter.js';
+import { dbLatestEventIdProvider } from '../sync/eventCursor.js';
 
 // Re-export for use in start.ts
 export { getStoredCredentials } from '../keychain.js';
@@ -59,6 +60,7 @@ async function createProtonDriveClientFromSession(
     openPGPCryptoModule,
     srpModule: srpModuleInstance,
     telemetry,
+    latestEventIdProvider: dbLatestEventIdProvider,
   });
 
   return adaptSdkClient(client);

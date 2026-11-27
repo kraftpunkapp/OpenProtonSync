@@ -16,6 +16,7 @@ import { logger } from '../logger.js';
 import type { Config, SyncDir } from '../config.js';
 import type { NodeData, ProtonDriveClient } from '../proton/types.js';
 import { traverseRemotePath } from '../proton/utils.js';
+import { createEventCursorTracker, type MappingCursor } from './eventCursor.js';
 import { computeFileSha1, deleteChangeToken, getFileState, storeFileState } from './fileState.js';
 import { isPathExcluded } from './exclusions.js';
 import { isLocalPathInside, normalizeRemoteRoot } from './paths.js';
@@ -279,14 +280,14 @@ async function reconcileMapping(
   syncDir: SyncDir,
   config: Config,
   dryRun: boolean
-): Promise<void> {
+): Promise<boolean> {
   const rootResult = await client.getMyFilesRootFolder();
   if (!rootResult.ok || !rootResult.value) throw rootResult.error;
   const remoteParts = normalizeRemoteRoot(syncDir.remote_root).split('/').filter(Boolean);
   const remoteRootUid = await traverseRemotePath(client, rootResult.value.uid, remoteParts);
   if (!remoteRootUid) {
     logger.info(`[two-way beta] Remote root does not exist yet: ${syncDir.remote_root}`);
-    return;
+    return false;
   }
 
   const previousStates = getStates(syncDir.source_path);
@@ -370,6 +371,7 @@ async function reconcileMapping(
       forgetRemoteState(syncDir.source_path, state.nodeUid, dryRun);
     }
   }
+  return true;
 }
 
 export async function startTwoWaySync(
@@ -380,14 +382,21 @@ export async function startTwoWaySync(
   const subscriptions: Array<{ dispose(): void }> = [];
   const timers: Array<ReturnType<typeof setInterval>> = [];
   const scopeSchedules = new Map<string, Set<() => void>>();
+  const cursors = createEventCursorTracker();
+  let allMappingsRegistered = true;
   let stopped = false;
 
   for (const syncDir of config.sync_dirs.filter((dir) => dir.sync_mode === 'two_way')) {
     let chain = Promise.resolve();
     let eventTimer: ReturnType<typeof setTimeout> | null = null;
+    let cursor: MappingCursor | null = null;
     const run = () => {
       chain = chain
-        .then(() => (stopped ? undefined : reconcileMapping(client, syncDir, config, dryRun)))
+        .then(async () => {
+          if (stopped) return;
+          const succeeded = cursor?.beginRun();
+          if (await reconcileMapping(client, syncDir, config, dryRun)) succeeded?.();
+        })
         .catch((error: unknown) => {
           logger.error(
             `[two-way beta] Reconciliation failed for ${syncDir.source_path}: ${error instanceof Error ? error.message : String(error)}`
@@ -407,7 +416,11 @@ export async function startTwoWaySync(
     if (stopped) break;
 
     const rootResult = await client.getMyFilesRootFolder();
-    if (!rootResult.ok || !rootResult.value) continue;
+    if (!rootResult.ok || !rootResult.value) {
+      // Its event scope is unknown: no cursor can safely move past it.
+      allMappingsRegistered = false;
+      continue;
+    }
     const remoteRootUid = await traverseRemotePath(
       client,
       rootResult.value.uid,
@@ -421,7 +434,9 @@ export async function startTwoWaySync(
           schedules = new Set();
           scopeSchedules.set(remoteRoot.treeEventScopeId, schedules);
           subscriptions.push(
+            // Must never reject: the SDK would stop polling this scope.
             await client.subscribeToTreeEvents(remoteRoot.treeEventScopeId, async (event) => {
+              cursors.received(event.treeEventScopeId, event.eventId);
               // Event bursts (for example a directory upload) collapse into
               // one bounded reconciliation per affected mapping.
               if (event.type !== 'fast_forward') {
@@ -431,11 +446,15 @@ export async function startTwoWaySync(
           );
         }
         schedules.add(scheduleRun);
+        cursor = cursors.addMapping(remoteRoot.treeEventScopeId);
+        // The initial run may predate that event, and it did not schedule this mapping.
+        if (cursor.hasEarlierEvent) scheduleRun();
       }
     }
     timers.push(setInterval(() => void run(), REMOTE_RECONCILE_INTERVAL_MS));
     logger.info(`[two-way beta] Watching ${syncDir.source_path} <-> ${syncDir.remote_root}`);
   }
+  if (allMappingsRegistered && !dryRun) cursors.enable();
 
   return {
     stop() {
