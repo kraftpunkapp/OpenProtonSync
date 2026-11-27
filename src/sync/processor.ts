@@ -198,7 +198,7 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
         const twoWay = syncDir.sync_mode === 'two_way';
         // Check if this is a directory before deleting (needed for cleanup)
         const mapping = getNodeMapping(localPath, remotePath);
-        const isDirectory = mapping?.isDirectory ?? false;
+        let isDirectory = mapping?.isDirectory ?? false;
 
         if (twoWay) {
           // Deleted on one side, modified on the other: the modified version is kept.
@@ -218,6 +218,7 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
             // Always recoverable, and only the node that was checked.
             logger.info(`Trashing: ${remotePath}`);
             await trashNodeByUid(client, check.nodeUid, dryRun);
+            isDirectory ||= check.isDirectory;
             logger.info(`Trashed: ${remotePath}`);
           } else {
             logger.info(`Already gone: ${remotePath}`);
@@ -245,7 +246,8 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
           deleteChangeToken(localPath, dryRun, tx);
           deleteNodeMapping(localPath, remotePath, dryRun, tx);
           // For directories, also clean up all children entries
-          if (isDirectory || twoWay) {
+          // Directories only: these helpers match with LIKE (wildcards, case folding).
+          if (isDirectory) {
             deleteChangeTokensUnderPath(localPath, tx);
             deleteNodeMappingsUnderPath(localPath, remotePath, tx);
           }

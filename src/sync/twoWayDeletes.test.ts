@@ -10,9 +10,10 @@ import {
   writeFileSync,
 } from 'fs';
 import { join, relative } from 'path';
+import { eq } from 'drizzle-orm';
 
 import { db } from '../db/index.js';
-import { remoteSyncState, SyncEventType } from '../db/schema.js';
+import { fileState, remoteSyncState, SyncEventType } from '../db/schema.js';
 import type { Config } from '../config.js';
 import { FakeDriveClient } from '../test/fakeDrive.js';
 import { makeTempDir, resetDb, useConfig } from '../test/harness.js';
@@ -573,6 +574,180 @@ describe('two-way replaced nodes', () => {
     expect(drive.readFile('/R/a.txt')).toBe('B');
     expect(drive.readFile('/R/b.txt')).toBe('A');
     expect(drive.trashedPaths).toEqual([]);
+  });
+});
+
+/** Whether the temporary volume, where the tests run, ignores the case of names (APFS default). */
+function isCaseInsensitiveVolume(): boolean {
+  const probe = makeTempDir('ops-case-probe-');
+  try {
+    writeFileSync(join(probe, 'CaseProbe'), '');
+    return existsSync(join(probe, 'caseprobe'));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+}
+
+const caseInsensitive = isCaseInsensitiveVolume();
+if (!caseInsensitive) {
+  console.warn('Skipping case-only rename tests: the temporary volume is case-sensitive');
+}
+
+describe.skipIf(!caseInsensitive)('two-way case-only changes (case-insensitive volume)', () => {
+  /** Names in a local folder, outside the safety folders. */
+  const names = (...parts: string[]) =>
+    readdirSync(local(...parts))
+      .filter((name) => !name.startsWith('.proton-sync-'))
+      .sort();
+
+  test('file replaced remotely by a case-only variant, same content', async () => {
+    drive.putFile('/R/Photo.JPG', 'X');
+    await sync();
+    drive.removeNode('/R/Photo.JPG');
+    drive.putFile('/R/photo.jpg', 'X');
+
+    await settle();
+
+    expect(names()).toEqual(['photo.jpg']);
+    expect(read('photo.jpg')).toBe('X');
+    expect(drive.listPaths()).toEqual(['/R', '/R/photo.jpg']);
+    expect(drive.trashedPaths).toEqual([]);
+    expect(recovered()).toEqual([]);
+  });
+
+  test('file replaced remotely by a case-only variant, other content', async () => {
+    drive.putFile('/R/Photo.JPG', 'X');
+    await sync();
+    drive.removeNode('/R/Photo.JPG');
+    drive.putFile('/R/photo.jpg', 'Y');
+
+    await settle();
+
+    expect(names()).toEqual(['photo.jpg']);
+    expect(read('photo.jpg')).toBe('Y');
+    expect(drive.listPaths()).toEqual(['/R', '/R/photo.jpg']);
+    expect(drive.trashedPaths).toEqual([]);
+    expect(existsSync(local('.proton-sync-conflicts'))).toBe(false);
+  });
+
+  test('file replaced remotely by a case-only variant, modified locally', async () => {
+    drive.putFile('/R/Photo.JPG', 'X');
+    await sync();
+    writeFileSync(local('Photo.JPG'), 'local edit');
+    drive.removeNode('/R/Photo.JPG');
+    drive.putFile('/R/photo.jpg', 'Y');
+
+    await settle();
+
+    expect(names()).toEqual(['photo.jpg']);
+    expect(read('photo.jpg')).toBe('local edit');
+    expect(existsSync(local('.proton-sync-conflicts'))).toBe(true);
+    expect(drive.listPaths()).toEqual(['/R', '/R/photo.jpg']);
+    expect(drive.trashedPaths).toEqual([]);
+  });
+
+  test('case-only remote rename renames the local file', async () => {
+    drive.putFile('/R/Photo.JPG', 'X');
+    await sync();
+    await drive.renameNode(await nodeUid('/R/Photo.JPG'), 'photo.jpg');
+
+    await settle();
+
+    expect(names()).toEqual(['photo.jpg']);
+    expect(read('photo.jpg')).toBe('X');
+    expect(drive.listPaths()).toEqual(['/R', '/R/photo.jpg']);
+    expect(drive.trashedPaths).toEqual([]);
+    expect(recovered()).toEqual([]);
+  });
+
+  test('case-only remote rename keeps a local modification', async () => {
+    drive.putFile('/R/Photo.JPG', 'X');
+    await sync();
+    writeFileSync(local('Photo.JPG'), 'local edit');
+    await drive.renameNode(await nodeUid('/R/Photo.JPG'), 'photo.jpg');
+
+    await settle();
+
+    expect(names()).toEqual(['photo.jpg']);
+    expect(read('photo.jpg')).toBe('local edit');
+    expect(drive.readFile('/R/photo.jpg')).toBe('local edit');
+    expect(drive.listPaths()).toEqual(['/R', '/R/photo.jpg']);
+    expect(drive.trashedPaths).toEqual([]);
+    expect(recovered()).toEqual([]);
+  });
+
+  const folderPaths = ['/R', '/R/d', '/R/d/sub', '/R/d/sub/y.txt', '/R/d/x.txt'];
+
+  test('case-only remote rename of a folder renames it locally', async () => {
+    drive.putFile('/R/D/x.txt', 'x');
+    drive.putFile('/R/D/sub/y.txt', 'y');
+    await sync();
+    writeFileSync(local('D', 'x.txt'), 'local edit');
+    await drive.renameNode(await nodeUid('/R/D'), 'd');
+
+    await settle();
+
+    expect(names()).toEqual(['d']);
+    expect(read('d', 'x.txt')).toBe('local edit');
+    expect(read('d', 'sub', 'y.txt')).toBe('y');
+    expect(drive.readFile('/R/d/x.txt')).toBe('local edit');
+    expect(drive.listPaths()).toEqual(folderPaths);
+    expect(drive.trashedPaths).toEqual([]);
+    expect(recovered()).toEqual([]);
+  });
+
+  test('folder replaced remotely by a case-only variant with the same files', async () => {
+    drive.putFile('/R/D/x.txt', 'x');
+    drive.putFile('/R/D/sub/y.txt', 'y');
+    await sync();
+    drive.removeNode('/R/D');
+    drive.putFile('/R/d/x.txt', 'x');
+    drive.putFile('/R/d/sub/y.txt', 'y');
+
+    await settle();
+
+    expect(names()).toEqual(['d']);
+    expect(read('d', 'x.txt')).toBe('x');
+    expect(read('d', 'sub', 'y.txt')).toBe('y');
+    expect(drive.listPaths()).toEqual(folderPaths);
+    expect(drive.trashedPaths).toEqual([]);
+    expect(recovered()).toEqual([]);
+  });
+
+  test('folder replaced remotely by a case-only variant keeps a local modification', async () => {
+    drive.putFile('/R/D/x.txt', 'x');
+    drive.putFile('/R/D/sub/y.txt', 'y');
+    await sync();
+    writeFileSync(local('D', 'x.txt'), 'local edit');
+    drive.removeNode('/R/D');
+    drive.putFile('/R/d/x.txt', 'x2');
+    drive.putFile('/R/d/sub/y.txt', 'y');
+
+    await settle();
+
+    expect(names()).toEqual(['d']);
+    expect(read('d', 'x.txt')).toBe('local edit');
+    expect(read('d', 'sub', 'y.txt')).toBe('y');
+    expect(existsSync(local('.proton-sync-conflicts'))).toBe(true);
+    expect(drive.listPaths()).toEqual(folderPaths);
+    expect(drive.trashedPaths).toEqual([]);
+  });
+});
+
+describe('two-way delete cleanup', () => {
+  test('a file delete keeps the state of a folder its name matches as a LIKE pattern', async () => {
+    drive.putFile('/R/a_b', 'file');
+    drive.putFile('/R/aXb/c.txt', 'c');
+    await sync();
+    const tokenOf = (path: string) =>
+      db.select().from(fileState).where(eq(fileState.localPath, path)).get();
+    expect(tokenOf(local('aXb', 'c.txt'))).toBeDefined();
+    rmSync(local('a_b'));
+
+    await sync();
+
+    expect(drive.trashedPaths).toEqual(['/R/a_b']);
+    expect(tokenOf(local('aXb', 'c.txt'))).toBeDefined();
   });
 });
 

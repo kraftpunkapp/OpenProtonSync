@@ -9,9 +9,9 @@
 import { existsSync, lstatSync, statSync } from 'fs';
 import { mkdir, open, readdir, rename, rm, rmdir, stat, utimes } from 'fs/promises';
 import { dirname, join, relative, resolve, sep } from 'path';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, like, or } from 'drizzle-orm';
 import { db, type Tx } from '../db/index.js';
-import { remoteSyncState, SyncEventType } from '../db/schema.js';
+import { fileState, nodeMapping, remoteSyncState, SyncEventType } from '../db/schema.js';
 import { logger } from '../logger.js';
 import type { Config, SyncDir } from '../config.js';
 import type { NodeData, ProtonDriveClient } from '../proton/types.js';
@@ -82,6 +82,26 @@ export function decideRemoteGoneAction(input: { localModified: boolean }): Remot
 /** Same path once Unicode-normalized: macOS may return decomposed (NFD) names. */
 function samePath(a: string, b: string): boolean {
   return a.normalize('NFC') === b.normalize('NFC');
+}
+
+/** Identity of an existing local entry (device and inode), without following a final symlink. */
+function entryKey(path: string): string | null {
+  try {
+    const { dev, ino } = lstatSync(path);
+    return `${dev}:${ino}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Same local entry: the same path once Unicode-normalized, or two spellings the volume
+ * resolves to one entry (case-insensitive APFS). The filesystem answers, nothing is guessed.
+ */
+function sameLocalEntry(a: string, b: string): boolean {
+  if (samePath(a, b)) return true;
+  const key = entryKey(a);
+  return key !== null && key === entryKey(b);
 }
 
 function isSameOrInside(path: string, parent: string): boolean {
@@ -293,7 +313,7 @@ async function matchesBaseline(
 export type TwoWayDeleteCheck =
   | { action: 'keep'; reason: string }
   | { action: 'already_gone' }
-  | { action: 'trash'; nodeUid: string };
+  | { action: 'trash'; nodeUid: string; isDirectory: boolean };
 
 /**
  * Whether the propagation of the local delete of `localPath` may trash `remotePath`. Only a
@@ -328,7 +348,7 @@ export async function checkTwoWayDelete(
   if (!(await matchesBaseline(client, syncDir, config, node, localPath, states, []))) {
     return { action: 'keep', reason: 'changed remotely or never synced' };
   }
-  return { action: 'trash', nodeUid: node.uid };
+  return { action: 'trash', nodeUid: node.uid, isDirectory: node.type === 'folder' };
 }
 
 /**
@@ -469,7 +489,9 @@ async function reconcileFile(
 
   const remoteSha1 = node.activeRevision?.claimedDigests?.sha1?.toLowerCase() ?? null;
   // A remote move or rename the local file did not follow is a remote change too.
-  const moved = Boolean(previous && !samePath(previous.localPath, localPath) && !followedMove);
+  const moved = Boolean(
+    previous && !sameLocalEntry(previous.localPath, localPath) && !followedMove
+  );
   // A node that replaced another one at this path is a remote change of that path.
   const remoteChanged = previous
     ? previous.revisionUid !== (node.activeRevision?.uid ?? null) || moved
@@ -538,11 +560,19 @@ async function reconcileFile(
   storeRemoteState(syncDir, node, localPath, remotePath, dryRun);
 }
 
+interface LocalName {
+  /** Name to use locally. */
+  name: string;
+  /** Name on disk of the same entry, differing only by case: to rename to `name`. */
+  caseAlias?: string;
+}
+
 /**
- * Names of a local directory, to reuse the on-disk spelling of a remote name that differs
- * only by Unicode normalization (the watcher and the stored state use the on-disk one).
+ * Names of a local directory. A remote name that differs only by Unicode normalization
+ * reuses the on-disk spelling (the watcher and the stored state use it). One that differs by
+ * case, and that the volume resolves to the same entry, is reported as a case alias.
  */
-async function localNamesOf(directory: string): Promise<(remoteName: string) => string> {
+async function localNamesOf(directory: string): Promise<(remoteName: string) => LocalName> {
   let names: string[] = [];
   try {
     names = await readdir(directory);
@@ -551,10 +581,63 @@ async function localNamesOf(directory: string): Promise<(remoteName: string) => 
   }
   const exact = new Set(names);
   const normalized = new Map(names.map((name) => [name.normalize('NFC'), name]));
-  return (remoteName) =>
-    exact.has(remoteName)
-      ? remoteName
-      : (normalized.get(remoteName.normalize('NFC')) ?? remoteName);
+  const folded = (name: string) => name.normalize('NFC').toLowerCase();
+  return (remoteName) => {
+    if (exact.has(remoteName)) return { name: remoteName };
+    const sameNormalization = normalized.get(remoteName.normalize('NFC'));
+    if (sameNormalization) return { name: sameNormalization };
+    const alias = names.find(
+      (name) =>
+        folded(name) === folded(remoteName) &&
+        sameLocalEntry(join(directory, name), join(directory, remoteName))
+    );
+    return alias ? { name: remoteName, caseAlias: alias } : { name: remoteName };
+  };
+}
+
+/** Move the stored local state of a path, and of everything under it, to a new path. */
+function migrateLocalState(syncDir: SyncDir, oldPath: string, newPath: string, tx: Tx): void {
+  const isUnder = (path: string) => path === oldPath || path.startsWith(`${oldPath}${sep}`);
+  const moved = (path: string) => `${newPath}${path.slice(oldPath.length)}`;
+  // LIKE only narrows the rows (its wildcards and case folding select a superset).
+  const tokens = tx
+    .select()
+    .from(fileState)
+    .where(or(eq(fileState.localPath, oldPath), like(fileState.localPath, `${oldPath}${sep}%`)))
+    .all()
+    .filter((row) => isUnder(row.localPath));
+  for (const row of tokens) {
+    tx.delete(fileState)
+      .where(eq(fileState.localPath, moved(row.localPath)))
+      .run();
+    tx.update(fileState)
+      .set({ localPath: moved(row.localPath), updatedAt: new Date() })
+      .where(eq(fileState.localPath, row.localPath))
+      .run();
+  }
+  const mappings = tx
+    .select()
+    .from(nodeMapping)
+    .where(or(eq(nodeMapping.localPath, oldPath), like(nodeMapping.localPath, `${oldPath}${sep}%`)))
+    .all()
+    .filter((row) => isUnder(row.localPath));
+  for (const row of mappings) {
+    tx.delete(nodeMapping)
+      .where(
+        and(eq(nodeMapping.localPath, row.localPath), eq(nodeMapping.remotePath, row.remotePath))
+      )
+      .run();
+    const localPath = moved(row.localPath);
+    setNodeMapping(
+      localPath,
+      buildRemotePath(syncDir, localPath) ?? row.remotePath,
+      row.nodeUid,
+      row.parentNodeUid,
+      row.isDirectory,
+      false,
+      tx
+    );
+  }
 }
 
 /** True when a local folder still holds something that is not excluded. */
@@ -682,6 +765,17 @@ async function reconcileMapping(
   // Local paths (NFC) that a remote node of this pass occupies: a state left at one of them
   // belongs to a node that was replaced, and its path must not be recovered or deleted.
   const occupied = new Set<string>();
+  // Their local entries too, for spellings the volume resolves to the same entry.
+  const occupiedEntries = new Set<string>();
+  const occupy = (localPath: string) => {
+    const key = entryKey(localPath);
+    if (key) occupiedEntries.add(key);
+  };
+  const isOccupied = (localPath: string) => {
+    if (occupied.has(localPath.normalize('NFC'))) return true;
+    const key = entryKey(localPath);
+    return key !== null && occupiedEntries.has(key);
+  };
   const statesByPath = new Map(
     [...previousStates.values()].map((state) => [state.localPath.normalize('NFC'), state])
   );
@@ -691,8 +785,15 @@ async function reconcileMapping(
     }
   };
 
-  const walk = async (parentUid: string, parts: string[], localParts: string[]): Promise<void> => {
-    const localNameFor = await localNamesOf(localPathFor(syncDir, localParts));
+  /** `oldLocalDir`: where the last pass knew this folder, when it was renamed since by case. */
+  const walk = async (
+    parentUid: string,
+    parts: string[],
+    localParts: string[],
+    oldLocalDir?: string
+  ): Promise<void> => {
+    const localDir = localPathFor(syncDir, localParts);
+    const localNameFor = await localNamesOf(localDir);
     for await (const result of client.iterateFolderChildren(parentUid)) {
       // Abort between two nodes: the unseen nodes must not be taken for remote deletes.
       if (isStopped()) throw new Error(RECONCILIATION_ABORTED);
@@ -705,18 +806,33 @@ async function reconcileMapping(
       seen.add(node.uid);
       const nodeParts = [...parts, node.name];
       safeRelativePath(nodeParts);
-      const nodeLocalParts = [...localParts, localNameFor(node.name)];
+      const { name: localName, caseAlias } = localNameFor(node.name);
+      const aliasPath = caseAlias ? join(localDir, caseAlias) : undefined;
+      // Without renaming (dry run), the entry keeps its spelling on disk.
+      const nodeLocalParts = [...localParts, aliasPath && dryRun ? (caseAlias ?? '') : localName];
       const localPath = localPathFor(syncDir, nodeLocalParts);
       const remotePath = remotePathFor(syncDir, nodeParts);
+      const oldPath = aliasPath ?? (oldLocalDir ? join(oldLocalDir, localName) : undefined);
 
       if (isPathExcluded(localPath, syncDir.source_path, config.exclude_patterns)) {
         markSeenUnder(localPath);
         continue;
       }
+      if (aliasPath && !dryRun && !isOccupied(aliasPath)) {
+        // The remote name differs only by case: rename the local entry, keeping its content.
+        // Not marked as a remote application: a local edit it holds must still be uploaded,
+        // and the delete the watcher may report for the old spelling is never propagated
+        // while that spelling still resolves to an entry.
+        logger.info(`[two-way beta] Case-only rename: ${aliasPath} -> ${localPath}`);
+        await rename(aliasPath, localPath);
+        db.transaction((tx) => migrateLocalState(syncDir, aliasPath, localPath, tx));
+      }
       occupied.add(localPath.normalize('NFC'));
 
       const previous = previousStates.get(node.uid);
-      const atPath = statesByPath.get(localPath.normalize('NFC'));
+      const atPath =
+        statesByPath.get(localPath.normalize('NFC')) ??
+        (oldPath ? statesByPath.get(oldPath.normalize('NFC')) : undefined);
       const replaced =
         !previous &&
         atPath &&
@@ -728,8 +844,8 @@ async function reconcileMapping(
       // The old path may already hold the node that replaced this one there: leave it alone.
       if (
         previous &&
-        !samePath(previous.localPath, localPath) &&
-        !occupied.has(previous.localPath.normalize('NFC'))
+        !sameLocalEntry(previous.localPath, localPath) &&
+        !isOccupied(previous.localPath)
       ) {
         if (localEntryState(previous.localPath) === 'available') {
           markRemoteApplication(previous.localPath);
@@ -784,7 +900,8 @@ async function reconcileMapping(
           );
         }
         storeRemoteState(syncDir, node, localPath, remotePath, dryRun);
-        await walk(node.uid, nodeParts, nodeLocalParts);
+        occupy(localPath);
+        await walk(node.uid, nodeParts, nodeLocalParts, oldPath);
       } else if (node.type === 'file') {
         await reconcileFile(
           client,
@@ -795,6 +912,7 @@ async function reconcileMapping(
           { previous, replaced, followedMove },
           dryRun
         );
+        occupy(localPath);
       }
     }
   };
@@ -820,7 +938,7 @@ async function reconcileMapping(
         Number(a.isDirectory) - Number(b.isDirectory) || b.localPath.length - a.localPath.length
     );
   for (const state of gone) {
-    if (occupied.has(state.localPath.normalize('NFC'))) {
+    if (isOccupied(state.localPath)) {
       // Replaced remotely by another node, which this pass already reconciled at that path.
       forgetRemoteState(syncDir.source_path, state.nodeUid, dryRun);
       continue;
