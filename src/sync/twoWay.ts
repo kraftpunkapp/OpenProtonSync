@@ -21,7 +21,7 @@ import { computeFileSha1, deleteChangeToken, getFileState, storeFileState } from
 import { isPathExcluded } from './exclusions.js';
 import { buildRemotePath, isLocalPathInside, normalizeRemoteRoot } from './paths.js';
 import { deleteNodeMapping, setNodeMapping } from './nodes.js';
-import { enqueueJob } from './queue.js';
+import { enqueueJob, requeueBlockedJobs } from './queue.js';
 import { markRemoteApplication } from './remoteEcho.js';
 import { clearTwoWayError, listTwoWayErrors, setTwoWayError } from './twoWayStatus.js';
 
@@ -217,6 +217,21 @@ async function collidingNames(
   return group(await probeVolumeNaming(syncDir, dryRun));
 }
 
+/** A remote name that the local volume cannot tell apart from the spelling wanted. */
+export interface TwoWayNameVariant {
+  /** Remote path as spelled by the job (from the disk). */
+  wanted: string;
+  /** Remote path of the existing sibling that the volume stores under the same name. */
+  existing: string;
+}
+
+interface ResolvedTwoWayPath {
+  node: NodeData | null;
+  collision: string | null;
+  /** Set when no node has the wanted name, but a sibling has it under the volume's naming. */
+  variant?: TwoWayNameVariant;
+}
+
 /**
  * Resolve a remote path of a two-way mapping below its root, refusing names that collide
  * locally on the way: `collision` is then the first colliding remote path.
@@ -226,7 +241,7 @@ async function resolveTwoWayRemotePath(
   syncDir: SyncDir,
   remotePath: string,
   dryRun: boolean
-): Promise<{ node: NodeData | null; collision: string | null }> {
+): Promise<ResolvedTwoWayPath> {
   const rootResult = await client.getMyFilesRootFolder();
   if (!rootResult.ok || !rootResult.value) throw rootResult.error;
   const rootParts = normalizeRemoteRoot(syncDir.remote_root).split('/').filter(Boolean);
@@ -255,24 +270,95 @@ async function resolveTwoWayRemotePath(
       children.find((child) => child.name === name) ??
       children.find((child) => samePath(child.name, name)) ??
       null;
-    if (!node) return { node: null, collision: null };
+    if (!node) {
+      const variant = await findNameVariant(children, name, syncDir, dryRun);
+      if (!variant) return { node: null, collision: null };
+      const parents = relativeParts.slice(0, index);
+      return {
+        node: null,
+        collision: null,
+        variant: {
+          wanted: remotePathFor(syncDir, [...parents, name]),
+          existing: remotePathFor(syncDir, [...parents, variant.name]),
+        },
+      };
+    }
     currentUid = node.type === 'folder' ? node.uid : null;
     if (!currentUid && index < relativeParts.length - 1) return { node: null, collision: null };
   }
   return { node, collision: null };
 }
 
+/** The sibling that the local volume stores under the same name as `name`, if any. */
+async function findNameVariant(
+  children: NodeData[],
+  name: string,
+  syncDir: SyncDir,
+  dryRun: boolean
+): Promise<NodeData | null> {
+  const loose = (other: string) =>
+    namingKey(other, CONSERVATIVE_NAMING) === namingKey(name, CONSERVATIVE_NAMING);
+  const candidates = children.filter((child) => loose(child.name));
+  if (candidates.length === 0) return null;
+  const naming = await probeVolumeNaming(syncDir, dryRun);
+  const key = namingKey(name, naming);
+  return candidates.find((child) => namingKey(child.name, naming) === key) ?? null;
+}
+
+/** Start of the error of an upload job blocked by names the local volume cannot hold apart. */
+export const TWO_WAY_COLLISION_BLOCK =
+  'Names collide on this disk (case or accents), not uploaded: ';
+
+/** Why an upload of a two-way mapping must not run as it is. */
+export type TwoWayUploadConflict =
+  | { kind: 'collision'; path: string }
+  | ({ kind: 'variant' } & TwoWayNameVariant);
+
 /**
- * For an upload of a two-way mapping: the remote path on its way that collides locally with
- * a sibling, if any. Such an upload would land in one of the siblings at random.
+ * For an upload of a two-way mapping:
+ * - `collision`: a remote path on its way collides locally with a sibling. The upload would
+ *   land in one of the siblings at random.
+ * - `variant`: a name on its way has no remote match, but a remote sibling has the same name
+ *   for the local volume (for example a local case-only rename). The upload would create a
+ *   remote sibling that collides with it.
  */
-export async function findTwoWayCollision(
+export async function findTwoWayUploadConflict(
   client: ProtonDriveClient,
   syncDir: SyncDir,
   remotePath: string,
   dryRun: boolean
+): Promise<TwoWayUploadConflict | null> {
+  const resolved = await resolveTwoWayRemotePath(client, syncDir, remotePath, dryRun);
+  if (resolved.collision) return { kind: 'collision', path: resolved.collision };
+  if (resolved.variant) return { kind: 'variant', ...resolved.variant };
+  return null;
+}
+
+/**
+ * The spelling on disk of a local path below the sync root: each name as the directory
+ * lists it, the entry being the one the given name resolves to. Null when it cannot be read.
+ */
+export async function localPathOnDisk(
+  sourcePath: string,
+  localPath: string
 ): Promise<string | null> {
-  return (await resolveTwoWayRemotePath(client, syncDir, remotePath, dryRun)).collision;
+  if (!isLocalPathInside(localPath, sourcePath)) return null;
+  let current = sourcePath;
+  for (const part of relative(sourcePath, localPath).split(sep).filter(Boolean)) {
+    let names: string[];
+    try {
+      names = await readdir(current);
+    } catch {
+      return null;
+    }
+    const directory = current;
+    const name = names.includes(part)
+      ? part
+      : names.find((other) => sameLocalEntry(join(directory, other), join(directory, part)));
+    if (!name) return null;
+    current = join(current, name);
+  }
+  return current;
 }
 
 function safeRelativePath(parts: string[]): string {
@@ -1162,7 +1248,11 @@ export async function startTwoWaySync(
           }
           succeeded?.();
           // A stopped sync may have been replaced: its outcome is outdated.
-          if (!isStopped()) clearTwoWayError(syncDir.source_path);
+          if (!isStopped()) {
+            clearTwoWayError(syncDir.source_path);
+            // No collision left: the uploads it blocked are checked again by the processor.
+            if (!dryRun) requeueBlockedJobs(syncDir.source_path, TWO_WAY_COLLISION_BLOCK);
+          }
         })
         .catch((error: unknown) => {
           // A stopped sync may have been replaced: its outcome is outdated.

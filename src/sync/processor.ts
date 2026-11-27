@@ -20,6 +20,7 @@ import {
   categorizeError,
   scheduleRetry,
   discardJob,
+  enqueueJob,
 } from './queue.js';
 import {
   getNodeMapping,
@@ -29,12 +30,14 @@ import {
 } from './nodes.js';
 import { storeFileState, deleteChangeToken, deleteChangeTokensUnderPath } from './fileState.js';
 import { isPathExcluded } from './exclusions.js';
-import { findSyncDirForJob } from './paths.js';
+import { buildRemotePath, findSyncDirForJob } from './paths.js';
 import {
   checkTwoWayDelete,
-  findTwoWayCollision,
+  findTwoWayUploadConflict,
   forgetRemoteStatesUnder,
+  localPathOnDisk,
   recordUploadedBaseline,
+  TWO_WAY_COLLISION_BLOCK,
 } from './twoWay.js';
 
 // ============================================================================
@@ -199,10 +202,29 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
 
   try {
     if (syncDir.sync_mode === 'two_way' && eventType !== SyncEventType.DELETE) {
-      // Siblings the local volume cannot hold apart: an upload would land in either one.
-      const collision = await findTwoWayCollision(client, syncDir, remotePath, dryRun);
-      if (collision) {
-        const message = `Names collide on this disk (case or accents), not uploaded: ${collision}`;
+      // Siblings the local volume cannot hold apart: an upload would land in either one, or
+      // (a local case-only rename) create a remote sibling of the synced entry.
+      const conflict = await findTwoWayUploadConflict(client, syncDir, remotePath, dryRun);
+      if (conflict?.kind === 'variant') {
+        const onDisk = await localPathOnDisk(syncDir.source_path, localPath);
+        const onDiskRemote = onDisk ? buildRemotePath(syncDir, onDisk) : null;
+        if (onDisk && onDiskRemote && onDisk !== localPath) {
+          // The disk no longer uses this spelling (the reconciliation restores the remote
+          // one): the same entry is queued again under its spelling on disk.
+          logger.info(`[two-way beta] Spelling changed on disk, requeued: ${onDisk}`);
+          db.transaction((tx) => {
+            discardJob(id, localPath, dryRun, tx);
+            const requeued = { eventType, localPath: onDisk, remotePath: onDiskRemote };
+            enqueueJob({ ...requeued, changeToken: job.changeToken }, dryRun, tx);
+          });
+          return;
+        }
+      }
+      if (conflict) {
+        const message =
+          conflict.kind === 'collision'
+            ? `${TWO_WAY_COLLISION_BLOCK}${conflict.path}`
+            : `${TWO_WAY_COLLISION_BLOCK}${conflict.wanted} (already on the drive as ${conflict.existing})`;
         logger.warn(`[two-way beta] ${message}`);
         db.transaction((tx) => markJobBlocked(id, localPath, message, dryRun, tx));
         return;
