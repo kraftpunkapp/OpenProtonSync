@@ -10,7 +10,7 @@ import { SyncEventType } from '../db/schema.js';
 import { logger } from '../logger.js';
 import { registerSignalHandler, unregisterSignalHandler } from '../signals.js';
 import { isPaused, setFlag, FLAGS } from '../flags.js';
-import { sendStatusToDashboard } from '../dashboard/server.js';
+import { sendConfigToDashboard, sendStatusToDashboard } from '../dashboard/server.js';
 import { getConfig, onConfigChange } from '../config.js';
 
 import type { Config } from '../config.js';
@@ -400,6 +400,7 @@ export async function runWatchMode(options: SyncOptions): Promise<void> {
       .then(async () => {
         logger.info('Sync mappings or exclusions changed; rebuilding safe queue...');
         const newConfig = getConfig();
+        sendConfigToDashboard(newConfig, dryRun);
         db.transaction((tx) => {
           cleanupOrphanedJobs(dryRun, tx);
           cleanupOrphanedNodeMappings(tx);

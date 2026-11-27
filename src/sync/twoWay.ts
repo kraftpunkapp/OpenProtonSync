@@ -22,6 +22,7 @@ import { isPathExcluded } from './exclusions.js';
 import { isLocalPathInside, normalizeRemoteRoot } from './paths.js';
 import { deleteNodeMapping, setNodeMapping } from './nodes.js';
 import { markRemoteApplication } from './remoteEcho.js';
+import { clearTwoWayError, listTwoWayErrors, setTwoWayError } from './twoWayStatus.js';
 
 const REMOTE_RECONCILE_INTERVAL_MS = 15 * 60 * 1000;
 
@@ -34,6 +35,8 @@ export interface TwoWayHandle {
 export interface TwoWayOptions {
   /** False for a one-shot pass: reconcile once, without event subscription or periodic timer. */
   subscribe?: boolean;
+  /** Delay between two periodic checks; overridden by tests. */
+  intervalMs?: number;
 }
 
 export type TwoWayFileAction = 'baseline' | 'download' | 'conflict' | 'keep_local';
@@ -379,11 +382,15 @@ async function reconcileMapping(
   return true;
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export async function startTwoWaySync(
   client: ProtonDriveClient,
   config: Config,
   dryRun: boolean,
-  { subscribe = true }: TwoWayOptions = {}
+  { subscribe = true, intervalMs = REMOTE_RECONCILE_INTERVAL_MS }: TwoWayOptions = {}
 ): Promise<TwoWayHandle> {
   const subscriptions: Array<{ dispose(): void }> = [];
   const timers: Array<ReturnType<typeof setInterval>> = [];
@@ -392,7 +399,13 @@ export async function startTwoWaySync(
   let allMappingsRegistered = true;
   let stopped = false;
 
-  for (const syncDir of config.sync_dirs.filter((dir) => dir.sync_mode === 'two_way')) {
+  const mappings = config.sync_dirs.filter((dir) => dir.sync_mode === 'two_way');
+  const mappedPaths = new Set(mappings.map((dir) => dir.source_path));
+  for (const { sourcePath } of listTwoWayErrors()) {
+    if (!mappedPaths.has(sourcePath)) clearTwoWayError(sourcePath);
+  }
+
+  for (const syncDir of mappings) {
     let chain = Promise.resolve();
     let eventTimer: ReturnType<typeof setTimeout> | null = null;
     let cursor: MappingCursor | null = null;
@@ -401,12 +414,16 @@ export async function startTwoWaySync(
         .then(async () => {
           if (stopped) return;
           const succeeded = cursor?.beginRun();
-          if (await reconcileMapping(client, syncDir, config, dryRun)) succeeded?.();
+          if (!(await reconcileMapping(client, syncDir, config, dryRun))) return;
+          succeeded?.();
+          // A stopped sync may have been replaced: its outcome is outdated.
+          if (!stopped) clearTwoWayError(syncDir.source_path);
         })
         .catch((error: unknown) => {
           logger.error(
-            `[two-way beta] Reconciliation failed for ${syncDir.source_path}: ${error instanceof Error ? error.message : String(error)}`
+            `[two-way beta] Reconciliation failed for ${syncDir.source_path}: ${errorMessage(error)}`
           );
+          if (!stopped) setTwoWayError(syncDir.source_path, errorMessage(error));
         });
       return chain;
     };
@@ -418,48 +435,59 @@ export async function startTwoWaySync(
       }, 1500);
     };
 
+    /** Reconcile on the Drive events of the mapping. False when they cannot be followed. */
+    const subscribeToRemoteRoot = async (): Promise<boolean> => {
+      const rootResult = await client.getMyFilesRootFolder();
+      if (!rootResult.ok || !rootResult.value) throw rootResult.error;
+      const remoteRootUid = await traverseRemotePath(
+        client,
+        rootResult.value.uid,
+        normalizeRemoteRoot(syncDir.remote_root).split('/').filter(Boolean)
+      );
+      if (!remoteRootUid) return false;
+      const { treeEventScopeId } = await client.getNode(remoteRootUid);
+      if (!treeEventScopeId) return false;
+
+      let schedules = scopeSchedules.get(treeEventScopeId);
+      if (!schedules) {
+        schedules = new Set();
+        subscriptions.push(
+          // Must never reject: the SDK would stop polling this scope.
+          await client.subscribeToTreeEvents(treeEventScopeId, async (event) => {
+            cursors.received(event.treeEventScopeId, event.eventId);
+            // Event bursts (for example a directory upload) collapse into
+            // one bounded reconciliation per affected mapping.
+            if (event.type !== 'fast_forward') {
+              scopeSchedules.get(event.treeEventScopeId)?.forEach((schedule) => schedule());
+            }
+          })
+        );
+        // Only once subscribed, so that the next mapping of the scope retries after a failure.
+        scopeSchedules.set(treeEventScopeId, schedules);
+      }
+      schedules.add(scheduleRun);
+      cursor = cursors.addMapping(treeEventScopeId);
+      // The initial run may predate that event, and it did not schedule this mapping.
+      if (cursor.hasEarlierEvent) scheduleRun();
+      return true;
+    };
+
     await run();
     if (stopped) break;
     // The SDK keeps polling after dispose(), which would keep a one-shot process alive.
     if (!subscribe) continue;
 
-    const rootResult = await client.getMyFilesRootFolder();
-    if (!rootResult.ok || !rootResult.value) {
-      // Its event scope is unknown: no cursor can safely move past it.
+    // Armed first: whatever happens to the subscription, the mapping keeps being checked.
+    timers.push(setInterval(() => void run(), intervalMs));
+    try {
+      // An unfollowed mapping has an unknown event scope: no cursor can safely move past it.
+      if (!(await subscribeToRemoteRoot())) allMappingsRegistered = false;
+    } catch (error) {
       allMappingsRegistered = false;
-      continue;
+      const message = `Live updates unavailable, periodic checks only: ${errorMessage(error)}`;
+      logger.error(`[two-way beta] ${syncDir.source_path}: ${message}`);
+      setTwoWayError(syncDir.source_path, message);
     }
-    const remoteRootUid = await traverseRemotePath(
-      client,
-      rootResult.value.uid,
-      normalizeRemoteRoot(syncDir.remote_root).split('/').filter(Boolean)
-    );
-    if (remoteRootUid) {
-      const remoteRoot = await client.getNode(remoteRootUid);
-      if (remoteRoot.treeEventScopeId) {
-        let schedules = scopeSchedules.get(remoteRoot.treeEventScopeId);
-        if (!schedules) {
-          schedules = new Set();
-          scopeSchedules.set(remoteRoot.treeEventScopeId, schedules);
-          subscriptions.push(
-            // Must never reject: the SDK would stop polling this scope.
-            await client.subscribeToTreeEvents(remoteRoot.treeEventScopeId, async (event) => {
-              cursors.received(event.treeEventScopeId, event.eventId);
-              // Event bursts (for example a directory upload) collapse into
-              // one bounded reconciliation per affected mapping.
-              if (event.type !== 'fast_forward') {
-                scopeSchedules.get(event.treeEventScopeId)?.forEach((schedule) => schedule());
-              }
-            })
-          );
-        }
-        schedules.add(scheduleRun);
-        cursor = cursors.addMapping(remoteRoot.treeEventScopeId);
-        // The initial run may predate that event, and it did not schedule this mapping.
-        if (cursor.hasEarlierEvent) scheduleRun();
-      }
-    }
-    timers.push(setInterval(() => void run(), REMOTE_RECONCILE_INTERVAL_MS));
     logger.info(`[two-way beta] Watching ${syncDir.source_path} <-> ${syncDir.remote_root}`);
   }
   if (allMappingsRegistered && !dryRun) cursors.enable();

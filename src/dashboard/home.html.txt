@@ -1,4 +1,9 @@
 <div class="mx-auto max-w-7xl space-y-7">
+  <!-- display: contents leaves no gap while there is no error -->
+  <div id="two-way-errors" style="display: contents" sse-swap="two-way-errors" hx-swap="innerHTML">
+    {{TWO_WAY_ERRORS_CONTENT}}
+  </div>
+
   <section
     class="relative overflow-hidden rounded-3xl border border-violet-300/15 bg-gradient-to-br from-violet-500/15 via-slate-900/95 to-cyan-400/5 p-6 shadow-2xl shadow-black/20 sm:p-8"
   >
