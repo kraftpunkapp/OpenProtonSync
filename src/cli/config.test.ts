@@ -48,6 +48,20 @@ describe('config sync-dir modes', () => {
     expect(savedConfig().sync_dirs).toEqual([]);
   });
 
+  test('--add-only requires --add', async () => {
+    const errors = spyOn(console, 'error').mockImplementation(() => {});
+    const exit = spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('exit');
+    });
+    spies.push(errors, exit);
+
+    await expect(syncDirCommand({ addOnly: true })).rejects.toThrow('exit');
+
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(errors).toHaveBeenCalledWith('--add-only requires --add <path>');
+    expect(savedConfig().sync_dirs).toEqual([]);
+  });
+
   test('offers the three modes interactively, upload first', () => {
     expect(SYNC_MODE_CHOICES).toEqual([
       { name: 'Local → Drive', value: 'upload' },

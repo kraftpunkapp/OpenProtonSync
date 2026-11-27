@@ -105,6 +105,49 @@ describe('add-only mappings in the dashboard', () => {
     expect(savedDirs().map((dir) => dir.sync_mode)).toEqual(['upload_add']);
   });
 
+  function saveSettings(syncDirs: object[]) {
+    return app.request('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sync_dirs: syncDirs }),
+    });
+  }
+
+  test('keeps add-only when the saved entry omits the mode', async () => {
+    const response = await saveSettings([{ source_path: sourcePath, remote_root: 'Backup/' }]);
+
+    expect(response.status).toBe(200);
+    expect(savedDirs().map((dir) => dir.sync_mode)).toEqual(['upload_add']);
+  });
+
+  test('keeps add-only on a mapping the dashboard has not loaded yet', async () => {
+    const added = makeTempDir();
+    const mapping = { source_path: added, remote_root: '/Photos' };
+    useConfig({ sync_dirs: [{ ...mapping, sync_mode: 'upload_add' }] });
+
+    const response = await saveSettings([mapping]);
+
+    expect(response.status).toBe(200);
+    expect(savedDirs().map((dir) => dir.sync_mode)).toEqual(['upload_add']);
+  });
+
+  test('the browser script sends an unknown mode as is, and the server rejects it', async () => {
+    await saveSettings([
+      { source_path: sourcePath, remote_root: '/Backup', sync_mode: 'upload_add' },
+    ]);
+    const page = await (await app.request('/controls')).text();
+    expect(page).toContain('"sync_mode":"upload_add"');
+
+    const { posted } = await saveFromBrowser(
+      page.replace('"sync_mode":"upload_add"', '"sync_mode":"mirror"')
+    );
+    const response = await saveSettings(posted);
+
+    expect(posted.map((dir) => String(dir.sync_mode))).toEqual(['mirror']);
+    expect(await response.json()).toEqual({ error: 'Invalid sync mode: mirror' });
+    expect(savedDirs().map((dir) => dir.sync_mode)).toEqual(['upload_add']);
+  });
+
   test('shows add-only mappings with an upward arrow', () => {
     const html = renderFragment(FRAG.configInfo, snapshot());
 

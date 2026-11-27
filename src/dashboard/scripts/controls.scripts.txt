@@ -319,7 +319,7 @@
       sync_dirs: validDirs.map((d) => ({
         source_path: d.source_path.trim(),
         remote_root: d.remote_root?.trim() || '',
-        sync_mode: ['upload_add', 'two_way'].includes(d.sync_mode) ? d.sync_mode : 'upload',
+        sync_mode: d.sync_mode || 'upload',
       })),
       exclude_patterns: [
         ...savedExcludePatterns.filter(

@@ -389,6 +389,12 @@ export async function syncDirCommand(options: SyncDirOptions): Promise<void> {
     process.exit(1);
   }
 
+  // Without --add the flag would be ignored and the prompt would preselect the mirroring mode.
+  if (options.addOnly && !options.add) {
+    console.error('--add-only requires --add <path>');
+    process.exit(1);
+  }
+
   // Non-interactive: --list
   if (options.list) {
     listSyncDirs();

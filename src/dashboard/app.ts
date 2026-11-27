@@ -9,7 +9,7 @@
 
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import { createReadStream, statSync, watch } from 'fs';
+import { createReadStream, existsSync, readFileSync, statSync, watch } from 'fs';
 import { createInterface } from 'readline';
 import { dirname, join } from 'path';
 import { xdgState } from 'xdg-basedir';
@@ -1193,14 +1193,27 @@ app.get('/api/config', (c) => {
   return c.json({ dryRun: isDryRun, config: currentConfig });
 });
 
+/** Mappings currently saved on disk; the CLI may have changed them since this process started. */
+function readSavedSyncDirs(): Config['sync_dirs'] {
+  if (!existsSync(CONFIG_FILE)) return [];
+  return (JSON.parse(readFileSync(CONFIG_FILE, 'utf-8')) as Partial<Config>).sync_dirs ?? [];
+}
+
 /** Validate and canonicalize dashboard-provided sync directory mappings. */
 function normalizeSyncDirs(syncDirs: Config['sync_dirs']): Config['sync_dirs'] {
   const normalized: Config['sync_dirs'] = [];
+  const saved = readSavedSyncDirs();
 
   for (const dir of syncDirs) {
     const sourcePath = normalizeLocalRoot(dir.source_path);
     const remoteRoot = normalizeRemoteRoot(dir.remote_root || '/');
-    const syncMode = dir.sync_mode || 'upload';
+    // An omitted mode keeps the saved one: it must never turn add-only into mirroring.
+    const existing = saved.find(
+      (entry) =>
+        normalizeLocalRoot(entry.source_path) === sourcePath &&
+        normalizeRemoteRoot(entry.remote_root || '/') === remoteRoot
+    );
+    const syncMode = dir.sync_mode || existing?.sync_mode || 'upload';
     if (!isSyncMode(syncMode)) {
       throw new Error(`Invalid sync mode: ${String(syncMode)}`);
     }
