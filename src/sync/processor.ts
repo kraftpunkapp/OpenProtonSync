@@ -30,7 +30,12 @@ import {
 import { storeFileState, deleteChangeToken, deleteChangeTokensUnderPath } from './fileState.js';
 import { isPathExcluded } from './exclusions.js';
 import { findSyncDirForJob } from './paths.js';
-import { checkTwoWayDelete, forgetRemoteStatesUnder, recordUploadedBaseline } from './twoWay.js';
+import {
+  checkTwoWayDelete,
+  findTwoWayCollision,
+  forgetRemoteStatesUnder,
+  recordUploadedBaseline,
+} from './twoWay.js';
 
 // ============================================================================
 // Task Pool State (persistent across iterations)
@@ -193,6 +198,17 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
   }
 
   try {
+    if (syncDir.sync_mode === 'two_way' && eventType !== SyncEventType.DELETE) {
+      // Siblings the local volume cannot hold apart: an upload would land in either one.
+      const collision = await findTwoWayCollision(client, syncDir, remotePath, dryRun);
+      if (collision) {
+        const message = `Names collide on this disk (case or accents), not uploaded: ${collision}`;
+        logger.warn(`[two-way beta] ${message}`);
+        db.transaction((tx) => markJobBlocked(id, localPath, message, dryRun, tx));
+        return;
+      }
+    }
+
     switch (eventType) {
       case SyncEventType.DELETE: {
         const twoWay = syncDir.sync_mode === 'two_way';

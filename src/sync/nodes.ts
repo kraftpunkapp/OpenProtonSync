@@ -100,16 +100,43 @@ export function deleteNodeMapping(
  * Used when a directory is deleted.
  */
 export function deleteNodeMappingsUnderPath(dirPath: string, remoteRoot: string, tx: Tx): void {
+  for (const child of nodeMappingsUnder(dirPath, remoteRoot, tx)) {
+    tx.delete(nodeMapping)
+      .where(
+        and(
+          eq(nodeMapping.localPath, child.localPath),
+          eq(nodeMapping.remotePath, child.remotePath)
+        )
+      )
+      .run();
+  }
+}
+
+/**
+ * Mappings strictly under a local directory and a remote root. LIKE only narrows the rows:
+ * its `_`/`%` wildcards and its ASCII case folding select a superset, which the exact prefix
+ * tests then filter.
+ */
+function nodeMappingsUnder(
+  dirPath: string,
+  remoteRoot: string,
+  tx: Tx
+): Array<typeof nodeMapping.$inferSelect> {
   const pathPrefix = dirPath.endsWith('/') ? dirPath : `${dirPath}/`;
   const remotePrefix = remoteRoot.endsWith('/') ? remoteRoot : `${remoteRoot}/`;
-  tx.delete(nodeMapping)
+  return tx
+    .select()
+    .from(nodeMapping)
     .where(
       and(
         like(nodeMapping.localPath, `${pathPrefix}%`),
         like(nodeMapping.remotePath, `${remotePrefix}%`)
       )
     )
-    .run();
+    .all()
+    .filter(
+      (row) => row.localPath.startsWith(pathPrefix) && row.remotePath.startsWith(remotePrefix)
+    );
 }
 
 /**
@@ -165,19 +192,7 @@ export function updateNodeMappingsUnderPath(
   tx: Tx
 ): void {
   if (dryRun) return;
-  const localPrefix = oldDirPath.endsWith('/') ? oldDirPath : `${oldDirPath}/`;
-  const remotePrefix = oldRemoteRoot.endsWith('/') ? oldRemoteRoot : `${oldRemoteRoot}/`;
-
-  const children = tx
-    .select()
-    .from(nodeMapping)
-    .where(
-      and(
-        like(nodeMapping.localPath, `${localPrefix}%`),
-        like(nodeMapping.remotePath, `${remotePrefix}%`)
-      )
-    )
-    .all();
+  const children = nodeMappingsUnder(oldDirPath, oldRemoteRoot, tx);
 
   for (const child of children) {
     const newLocalPath = newDirPath + child.localPath.slice(oldDirPath.length);

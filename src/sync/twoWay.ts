@@ -6,7 +6,7 @@
  * versions. Upload-only mappings never enter this module.
  */
 
-import { existsSync, lstatSync, statSync } from 'fs';
+import { existsSync, lstatSync, statSync, writeFileSync } from 'fs';
 import { mkdir, open, readdir, rename, rm, rmdir, stat, utimes } from 'fs/promises';
 import { dirname, join, relative, resolve, sep } from 'path';
 import { and, eq, like, or } from 'drizzle-orm';
@@ -15,7 +15,7 @@ import { fileState, nodeMapping, remoteSyncState, SyncEventType } from '../db/sc
 import { logger } from '../logger.js';
 import type { Config, SyncDir } from '../config.js';
 import type { NodeData, ProtonDriveClient } from '../proton/types.js';
-import { findNodeByName, traverseRemotePath } from '../proton/utils.js';
+import { traverseRemotePath } from '../proton/utils.js';
 import { createEventCursorTracker, type MappingCursor } from './eventCursor.js';
 import { computeFileSha1, deleteChangeToken, getFileState, storeFileState } from './fileState.js';
 import { isPathExcluded } from './exclusions.js';
@@ -145,6 +145,134 @@ export function hasLocalEntry(sourcePath: string, localPath: string): boolean {
     current = dirname(current);
   }
   return false;
+}
+
+// ============================================================================
+// Names that collide on the local volume
+// ============================================================================
+
+/** How the volume of a local folder compares names. */
+export interface VolumeNaming {
+  caseInsensitive: boolean;
+  normalizationInsensitive: boolean;
+}
+
+/** Assumed when the volume cannot be probed: the most collisions, so the least syncing. */
+const CONSERVATIVE_NAMING: VolumeNaming = { caseInsensitive: true, normalizationInsensitive: true };
+const volumeNamings = new Map<string, VolumeNaming>();
+
+/** Key under which the volume stores a name: two names with one key are one entry. */
+function namingKey(name: string, naming: VolumeNaming): string {
+  const normalized = naming.normalizationInsensitive ? name.normalize('NFC') : name;
+  return naming.caseInsensitive ? normalized.toLowerCase() : normalized;
+}
+
+/**
+ * Ask the volume of a sync folder how it compares names, by creating a probe file in its
+ * temporary folder. The filesystem answers; a dry run, or a failed probe, assumes the worst.
+ */
+async function probeVolumeNaming(syncDir: SyncDir, dryRun: boolean): Promise<VolumeNaming> {
+  const cached = volumeNamings.get(syncDir.source_path);
+  if (cached) return cached;
+  if (dryRun) return CONSERVATIVE_NAMING;
+  const directory = join(syncDir.source_path, '.proton-sync-tmp');
+  const name = `naming-probe-${crypto.randomUUID()}-É`.normalize('NFC');
+  const probe = join(directory, name);
+  try {
+    await mkdir(directory, { recursive: true });
+    writeFileSync(probe, '', { flag: 'wx' });
+    const naming = {
+      caseInsensitive: localEntryState(join(directory, name.toLowerCase())) !== 'missing',
+      normalizationInsensitive:
+        localEntryState(join(directory, name.normalize('NFD'))) !== 'missing',
+    };
+    volumeNamings.set(syncDir.source_path, naming);
+    return naming;
+  } catch (error) {
+    logger.warn(`[two-way beta] Could not probe ${syncDir.source_path}: ${errorMessage(error)}`);
+    return CONSERVATIVE_NAMING;
+  } finally {
+    await rm(probe, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * The names of a listing that the local volume cannot hold apart (case, or NFC/NFD): such
+ * siblings would share one local entry. The volume is probed only when some may collide.
+ */
+async function collidingNames(
+  names: string[],
+  syncDir: SyncDir,
+  dryRun: boolean
+): Promise<Set<string>> {
+  const group = (naming: VolumeNaming) => {
+    const byKey = new Map<string, string[]>();
+    for (const name of names) {
+      const key = namingKey(name, naming);
+      byKey.set(key, [...(byKey.get(key) ?? []), name]);
+    }
+    return new Set([...byKey.values()].filter((same) => same.length > 1).flat());
+  };
+  if (group(CONSERVATIVE_NAMING).size === 0) return new Set();
+  return group(await probeVolumeNaming(syncDir, dryRun));
+}
+
+/**
+ * Resolve a remote path of a two-way mapping below its root, refusing names that collide
+ * locally on the way: `collision` is then the first colliding remote path.
+ */
+async function resolveTwoWayRemotePath(
+  client: ProtonDriveClient,
+  syncDir: SyncDir,
+  remotePath: string,
+  dryRun: boolean
+): Promise<{ node: NodeData | null; collision: string | null }> {
+  const rootResult = await client.getMyFilesRootFolder();
+  if (!rootResult.ok || !rootResult.value) throw rootResult.error;
+  const rootParts = normalizeRemoteRoot(syncDir.remote_root).split('/').filter(Boolean);
+  const parts = normalizeRemoteRoot(remotePath).split('/').filter(Boolean);
+  const relativeParts = parts.slice(rootParts.length);
+  let currentUid = await traverseRemotePath(client, rootResult.value.uid, rootParts);
+  let node: NodeData | null = null;
+  for (const [index, name] of relativeParts.entries()) {
+    if (!currentUid) return { node: null, collision: null };
+    const children: NodeData[] = [];
+    for await (const result of client.iterateFolderChildren(currentUid)) {
+      if (!result.ok || !result.value) {
+        throw new Error(`Could not read a remote node: ${String(result.error)}`);
+      }
+      children.push(result.value);
+    }
+    const colliding = await collidingNames(
+      children.map((child) => child.name),
+      syncDir,
+      dryRun
+    );
+    if (colliding.has(name) || [...colliding].some((other) => samePath(other, name))) {
+      return { node: null, collision: remotePathFor(syncDir, relativeParts.slice(0, index + 1)) };
+    }
+    node =
+      children.find((child) => child.name === name) ??
+      children.find((child) => samePath(child.name, name)) ??
+      null;
+    if (!node) return { node: null, collision: null };
+    currentUid = node.type === 'folder' ? node.uid : null;
+    if (!currentUid && index < relativeParts.length - 1) return { node: null, collision: null };
+  }
+  return { node, collision: null };
+}
+
+/**
+ * For an upload of a two-way mapping: the remote path on its way that collides locally with
+ * a sibling, if any. Such an upload would land in one of the siblings at random.
+ */
+export async function findTwoWayCollision(
+  client: ProtonDriveClient,
+  syncDir: SyncDir,
+  remotePath: string,
+  dryRun: boolean
+): Promise<string | null> {
+  return (await resolveTwoWayRemotePath(client, syncDir, remotePath, dryRun)).collision;
 }
 
 function safeRelativePath(parts: string[]): string {
@@ -334,16 +462,15 @@ export async function checkTwoWayDelete(
   if (hasLocalEntry(syncDir.source_path, localPath)) {
     return { action: 'keep', reason: 'present or unavailable locally' };
   }
-  const rootResult = await client.getMyFilesRootFolder();
-  if (!rootResult.ok || !rootResult.value) throw rootResult.error;
-  const parts = normalizeRemoteRoot(remotePath).split('/').filter(Boolean);
-  const name = parts.pop();
-  if (!name) return { action: 'keep', reason: 'sync root' };
-  const parentUid = await traverseRemotePath(client, rootResult.value.uid, parts);
-  if (!parentUid) return { action: 'already_gone' };
-  const found = await findNodeByName(client, parentUid, name);
-  if (!found) return { action: 'already_gone' };
-  const node = await client.getNode(found.uid);
+  if (samePath(normalizeRemoteRoot(remotePath), normalizeRemoteRoot(syncDir.remote_root))) {
+    return { action: 'keep', reason: 'sync root' };
+  }
+  const resolved = await resolveTwoWayRemotePath(client, syncDir, remotePath, false);
+  if (resolved.collision) {
+    return { action: 'keep', reason: `names collide locally at ${resolved.collision}` };
+  }
+  if (!resolved.node) return { action: 'already_gone' };
+  const node = await client.getNode(resolved.node.uid);
   const states = getStates(syncDir.source_path);
   if (!(await matchesBaseline(client, syncDir, config, node, localPath, states, []))) {
     return { action: 'keep', reason: 'changed remotely or never synced' };
@@ -740,20 +867,27 @@ async function reconcileRemoteFolderGone(
   forgetRemoteState(syncDir.source_path, state.nodeUid, dryRun);
 }
 
+interface ReconcileResult {
+  /** False when the remote root does not exist yet. */
+  reconciled: boolean;
+  /** Remote paths left alone because their names collide on the local volume. */
+  collisions: string[];
+}
+
 async function reconcileMapping(
   client: ProtonDriveClient,
   syncDir: SyncDir,
   config: Config,
   dryRun: boolean,
   isStopped: () => boolean
-): Promise<boolean> {
+): Promise<ReconcileResult> {
   const rootResult = await client.getMyFilesRootFolder();
   if (!rootResult.ok || !rootResult.value) throw rootResult.error;
   const remoteParts = normalizeRemoteRoot(syncDir.remote_root).split('/').filter(Boolean);
   const remoteRootUid = await traverseRemotePath(client, rootResult.value.uid, remoteParts);
   if (!remoteRootUid) {
     logger.info(`[two-way beta] Remote root does not exist yet: ${syncDir.remote_root}`);
-    return false;
+    return { reconciled: false, collisions: [] };
   }
 
   const previousStates = getStates(syncDir.source_path);
@@ -762,6 +896,13 @@ async function reconcileMapping(
     throw new Error(`Local folder is missing: ${syncDir.source_path}`);
   }
   const seen = new Set<string>();
+  const collisions: string[] = [];
+  // Under the colliding name, by any spelling the volume may resolve to it.
+  const sameEntryName = (path: string, collidingPath: string) => {
+    const key = namingKey(path, CONSERVATIVE_NAMING);
+    const collidingKey = namingKey(collidingPath, CONSERVATIVE_NAMING);
+    return key === collidingKey || key.startsWith(`${collidingKey}${sep}`);
+  };
   // Local paths (NFC) that a remote node of this pass occupies: a state left at one of them
   // belongs to a node that was replaced, and its path must not be recovered or deleted.
   const occupied = new Set<string>();
@@ -794,6 +935,7 @@ async function reconcileMapping(
   ): Promise<void> => {
     const localDir = localPathFor(syncDir, localParts);
     const localNameFor = await localNamesOf(localDir);
+    const children: NodeData[] = [];
     for await (const result of client.iterateFolderChildren(parentUid)) {
       // Abort between two nodes: the unseen nodes must not be taken for remote deletes.
       if (isStopped()) throw new Error(RECONCILIATION_ABORTED);
@@ -802,10 +944,28 @@ async function reconcileMapping(
         // authoritative could mistake unavailable nodes for remote deletes.
         throw new Error(`Could not read a remote node: ${String(result.error)}`);
       }
-      const node = result.value;
+      children.push(result.value);
+    }
+    const colliding = await collidingNames(
+      children.map((child) => child.name),
+      syncDir,
+      dryRun
+    );
+    for (const node of children) {
+      if (isStopped()) throw new Error(RECONCILIATION_ABORTED);
       seen.add(node.uid);
       const nodeParts = [...parts, node.name];
       safeRelativePath(nodeParts);
+      if (colliding.has(node.name)) {
+        // Siblings the volume cannot hold apart: neither is synced, the local entry stays.
+        const collidingPath = join(localDir, node.name);
+        collisions.push(remotePathFor(syncDir, nodeParts));
+        for (const state of previousStates.values()) {
+          if (sameEntryName(state.localPath, collidingPath)) seen.add(state.nodeUid);
+        }
+        if (node.type === 'folder') await markRemoteSubtreeSeen(node.uid);
+        continue;
+      }
       const { name: localName, caseAlias } = localNameFor(node.name);
       const aliasPath = caseAlias ? join(localDir, caseAlias) : undefined;
       // Without renaming (dry run), the entry keeps its spelling on disk.
@@ -949,7 +1109,7 @@ async function reconcileMapping(
       await reconcileRemoteFileGone(syncDir, state, dryRun);
     }
   }
-  return true;
+  return { reconciled: true, collisions };
 }
 
 function errorMessage(error: unknown): string {
@@ -988,7 +1148,18 @@ export async function startTwoWaySync(
         .then(async () => {
           if (isStopped()) return;
           const succeeded = cursor?.beginRun();
-          if (!(await reconcileMapping(client, syncDir, config, dryRun, isStopped))) return;
+          const result = await reconcileMapping(client, syncDir, config, dryRun, isStopped);
+          if (!result.reconciled) return;
+          if (result.collisions.length > 0) {
+            // As for a failed pass: an error is shown and the event cursor does not move.
+            const listed = result.collisions.slice(0, 10).join(', ');
+            const more =
+              result.collisions.length > 10 ? ` (+${result.collisions.length - 10})` : '';
+            const message = `Names that collide on this disk (case or accents), not synced: ${listed}${more}`;
+            logger.warn(`[two-way beta] ${syncDir.source_path}: ${message}`);
+            if (!isStopped()) setTwoWayError(syncDir.source_path, message);
+            return;
+          }
           succeeded?.();
           // A stopped sync may have been replaced: its outcome is outdated.
           if (!isStopped()) clearTwoWayError(syncDir.source_path);

@@ -4,7 +4,7 @@
  * Orchestrates the sync process: coordinates watcher, queue, and processor.
  */
 
-import { existsSync } from 'fs';
+import { existsSync, lstatSync } from 'fs';
 import { db } from '../db/index.js';
 import { SyncEventType } from '../db/schema.js';
 import { logger } from '../logger.js';
@@ -89,7 +89,7 @@ export interface SyncOptions {
 function resolveSyncTarget(
   file: FileChange,
   config: Config
-): { localPath: string; remotePath: string } | null {
+): { localPath: string; remotePath: string; twoWay: boolean } | null {
   const localPath = normalizeLocalRoot(`${file.watchRoot}/${file.name}`);
 
   // Find the sync_dir that matches this watcher's root
@@ -102,7 +102,17 @@ function resolveSyncTarget(
   const remotePath = buildRemotePath(syncDir, localPath);
   if (!remotePath) return null;
 
-  return { localPath, remotePath };
+  return { localPath, remotePath, twoWay: syncDir.sync_mode === 'two_way' };
+}
+
+/** Whether a path still resolves to an entry, without following a final symlink. */
+function resolvesToEntry(localPath: string): boolean {
+  try {
+    lstatSync(localPath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ============================================================================
@@ -165,7 +175,7 @@ async function handleFileChange(file: FileChange, config: Config, dryRun: boolea
     return;
   }
 
-  const { localPath, remotePath } = target;
+  const { localPath, remotePath, twoWay } = target;
 
   if (isRemoteApplication(localPath)) {
     logger.debug(`[two-way beta] Suppressed local echo: ${file.name}`);
@@ -176,6 +186,13 @@ async function handleFileChange(file: FileChange, config: Config, dryRun: boolea
   const excludePatterns = getConfig().exclude_patterns;
   if (isPathExcluded(localPath, file.watchRoot, excludePatterns)) {
     logger.debug(`[watcher] Skipping excluded path: ${file.name}`);
+    return;
+  }
+
+  if (!file.exists && twoWay && resolvesToEntry(localPath)) {
+    // Another spelling of a present entry (a case-only rename on a case-insensitive volume),
+    // or an unavailable one (a broken symlink): its state is kept, nothing is deleted.
+    logger.debug(`[watcher] [skip] delete of a path that still resolves: ${file.name}`);
     return;
   }
 
@@ -289,7 +306,7 @@ async function handleFileChange(file: FileChange, config: Config, dryRun: boolea
 /**
  * Process a batch of file change events (from startup scan or reconciliation).
  */
-async function handleFileChangeBatch(
+export async function handleFileChangeBatch(
   files: FileChange[],
   config: Config,
   dryRun: boolean
