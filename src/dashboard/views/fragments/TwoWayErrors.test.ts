@@ -5,8 +5,12 @@ import homeHtml from '../../home.html.txt';
 import { setTwoWayError } from '../../../sync/twoWayStatus.js';
 import { resetDb } from '../../../test/harness.js';
 import { FRAG, renderFragment, snapshot, type DashboardSnapshot } from '../../app.js';
+import { setUiLanguage } from '../../i18n/index.js';
 
-beforeEach(() => resetDb());
+beforeEach(() => {
+  resetDb();
+  setUiLanguage('en');
+});
 
 function render(sourcePaths: string[]): string {
   const s: DashboardSnapshot = {

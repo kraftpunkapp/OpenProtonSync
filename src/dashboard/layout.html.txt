@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="h-full bg-slate-950 text-slate-100 antialiased">
+<html lang="{{LANG}}" class="h-full bg-slate-950 text-slate-100 antialiased">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -49,31 +49,31 @@
             </span>
             <div class="header-title">
               <p class="text-sm font-semibold tracking-wide text-white">OpenProtonSync</p>
-              <p class="text-[11px] text-violet-300/70">Sync dashboard</p>
+              <p class="text-[11px] text-violet-300/70">{{t:layout.tagline}}</p>
             </div>
           </a>
 
           <nav
-            aria-label="Main navigation"
+            aria-label="{{t:layout.mainNavigation}}"
             class="flex items-center gap-1 rounded-xl border border-white/8 bg-white/4 p-1 shadow-inner shadow-black/20"
           >
             <a
               href="/"
               class="{{HIDE_TABS_DURING_ONBOARDING}} flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors {{HOME_TAB_CLASS}}"
             >
-              {{ICON_HOUSE}}<span class="tab-label">Overview</span>
+              {{ICON_HOUSE}}<span class="tab-label">{{t:nav.overview}}</span>
             </a>
             <a
               href="/controls"
               class="flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors {{CONTROLS_TAB_CLASS}}"
             >
-              {{ICON_SLIDERS}}<span class="tab-label">Settings</span>
+              {{ICON_SLIDERS}}<span class="tab-label">{{t:nav.settings}}</span>
             </a>
             <a
               href="/about"
               class="{{HIDE_TABS_DURING_ONBOARDING}} flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors {{ABOUT_TAB_CLASS}}"
             >
-              {{ICON_COMPASS}}<span class="tab-label">Project</span>
+              {{ICON_COMPASS}}<span class="tab-label">{{t:nav.project}}</span>
             </a>
           </nav>
         </div>
@@ -106,6 +106,6 @@
     </main>
 
     <div id="toast-container" class="fixed bottom-6 right-6 z-[100] flex flex-col gap-2"></div>
-    {{LAYOUT_SCRIPTS}} {{PAGE_SCRIPTS}}
+    {{I18N_SCRIPT}} {{LAYOUT_SCRIPTS}} {{PAGE_SCRIPTS}}
   </body>
 </html>

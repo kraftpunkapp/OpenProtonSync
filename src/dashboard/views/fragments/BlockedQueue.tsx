@@ -2,6 +2,7 @@ import type { FC } from 'hono/jsx';
 import type { DashboardJob } from './types.js';
 import { formatPath } from './utils.js';
 import { Icon } from './Icon.js';
+import { t } from '../../i18n/index.js';
 
 type Props = {
   jobs: DashboardJob[];
@@ -19,11 +20,11 @@ export const BlockedQueue: FC<Props> = ({ jobs, count, limit }) => {
       <div class="px-5 py-4 border-b border-gray-700 flex justify-between items-center bg-gray-800/50 backdrop-blur rounded-t-xl min-h-[56px]">
         <h2 class="text-sm font-semibold text-gray-100 uppercase tracking-wider flex items-center gap-2">
           <span class="w-2 h-2 rounded-full bg-red-500"></span>
-          Failed Transfers
+          {t('blocked.title')}
         </h2>
         <div class="flex items-center gap-3">
           <div class="h-7"></div>
-          <span class="text-xs font-mono text-gray-500">{count} items</span>
+          <span class="text-xs font-mono text-gray-500">{t('queue.items', { count })}</span>
         </div>
       </div>
 
@@ -32,7 +33,7 @@ export const BlockedQueue: FC<Props> = ({ jobs, count, limit }) => {
         {displayJobs.length === 0 ? (
           <div class="h-full flex flex-col items-center justify-center text-gray-500 space-y-2">
             <Icon name="circle-check" class="w-10 h-10 opacity-20" />
-            <p class="text-sm">All systems nominal</p>
+            <p class="text-sm">{t('blocked.empty')}</p>
           </div>
         ) : (
           <div class="space-y-1">
@@ -52,7 +53,7 @@ export const BlockedQueue: FC<Props> = ({ jobs, count, limit }) => {
                     </div>
                   </div>
                   <div class="shrink-0 text-[10px] font-mono text-red-400 bg-red-500/10 px-1.5 py-0.5 rounded border border-red-500/20">
-                    Retry: {job.nRetries || 0}
+                    {t('blocked.retries', { count: job.nRetries || 0 })}
                   </div>
                 </div>
               </div>
@@ -65,7 +66,7 @@ export const BlockedQueue: FC<Props> = ({ jobs, count, limit }) => {
       {isTruncated && (
         <div class="px-5 py-2 border-t border-gray-700 bg-gray-800/30">
           <span class="text-xs text-gray-500">
-            Showing {displayJobs.length} of {count}
+            {t('queue.showing', { shown: displayJobs.length, count })}
           </span>
         </div>
       )}

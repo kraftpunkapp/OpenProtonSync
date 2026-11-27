@@ -1,5 +1,6 @@
 import type { FC } from 'hono/jsx';
 import { Icon } from './Icon.js';
+import { t } from '../../i18n/index.js';
 
 type Props = {
   enabled: boolean;
@@ -20,18 +21,18 @@ export const StartOnLoginSection: FC<Props> = ({ enabled, managedByDocker = fals
               <Icon name="rocket" class="h-4 w-4" />
             </span>
             <div>
-              <h3 class="text-base font-semibold text-white">Start automatically</h3>
+              <h3 class="text-base font-semibold text-white">{t('startOnLogin.automatic')}</h3>
               <p class="mt-1 text-xs leading-5 text-slate-400">
-                Managed by Docker Compose. Keep{' '}
+                {t('startOnLogin.dockerBefore')}{' '}
                 <code class="rounded bg-slate-950/60 px-1.5 py-0.5 text-emerald-200">
                   restart: unless-stopped
                 </code>{' '}
-                in your YAML.
+                {t('startOnLogin.dockerAfter')}
               </p>
             </div>
           </div>
           <span class="shrink-0 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-3 py-1.5 text-xs font-semibold text-emerald-300">
-            Docker managed
+            {t('startOnLogin.dockerBadge')}
           </span>
         </div>
       </div>
@@ -49,11 +50,11 @@ export const StartOnLoginSection: FC<Props> = ({ enabled, managedByDocker = fals
     >
       <div class="flex items-center justify-between w-full">
         <div class="flex items-center gap-3">
-          <h3 class="text-lg font-semibold text-white">Start on Login</h3>
+          <h3 class="text-lg font-semibold text-white">{t('startOnLogin.title')}</h3>
           <div class="relative group flex items-center">
             <Icon name="info" class="w-4 h-4 text-gray-500 cursor-help" />
             <div class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 px-3 py-2 bg-gray-900 border border-gray-600 rounded-lg text-xs text-gray-300 w-72 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-10">
-              When enabled, OpenProtonSync will automatically start when you log in.
+              {t('startOnLogin.help')}
             </div>
           </div>
         </div>

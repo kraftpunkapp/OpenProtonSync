@@ -34,12 +34,12 @@
     });
     const result = await response.json();
     if (!response.ok) {
-      showToast(result.error || 'Failed to update dashboard security', 'error', 5000);
+      showToast(result.error || t('toast.securityFailed'), 'error', 5000);
       return;
     }
     dashboardAuthPasswordInput.value = '';
     showToast(
-      enabled ? 'Dashboard protection enabled; sign in on the next request' : 'Dashboard protection disabled',
+      enabled ? t('toast.protectionEnabled') : t('toast.protectionDisabled'),
       'success',
       5000
     );
@@ -80,17 +80,17 @@
     elements.challengeForm.classList.remove('hidden');
     elements.challengeValue.value = '';
     if (result.step === 'mailbox_password') {
-      elements.challengeLabel.textContent = 'Proton mailbox password';
+      elements.challengeLabel.textContent = t('webAuth.mailboxPassword');
       elements.challengeValue.type = 'password';
       elements.challengeValue.inputMode = 'text';
       elements.challengeValue.autocomplete = 'current-password';
     } else {
-      elements.challengeLabel.textContent = 'Two-factor authentication code';
+      elements.challengeLabel.textContent = t('webAuth.twoFactor');
       elements.challengeValue.type = 'text';
       elements.challengeValue.inputMode = 'numeric';
       elements.challengeValue.autocomplete = 'one-time-code';
     }
-    elements.message.textContent = 'Complete the additional Proton verification step.';
+    elements.message.textContent = t('webAuth.additionalStep');
     elements.challengeValue.focus();
   }
 
@@ -106,7 +106,7 @@
       body: JSON.stringify(body),
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || 'Authentication failed.');
+    if (!response.ok) throw new Error(result.error || t('webAuth.failed'));
     return result;
   }
 
@@ -123,7 +123,7 @@
       if (!capabilities.available) {
         elements.loginForm.classList.add('hidden');
         elements.unavailable.classList.remove('hidden');
-        elements.unavailable.textContent = capabilities.reason || 'Web login is unavailable.';
+        elements.unavailable.textContent = capabilities.reason || t('webAuth.unavailable');
       }
     } catch {
       // Keep the opt-in section hidden when capability detection fails.
@@ -134,7 +134,7 @@
     event.preventDefault();
     const elements = webAuthElements();
     setWebAuthBusy(true);
-    elements.message.textContent = 'Contacting Proton…';
+    elements.message.textContent = t('webAuth.contacting');
     try {
       const result = await webAuthRequest('/api/web-auth/login', {
         accessToken: document.getElementById('web-auth-access-token').value,
@@ -144,8 +144,8 @@
       document.getElementById('web-auth-password').value = '';
       if (result.step === 'complete') {
         document.getElementById('web-auth-access-token').value = '';
-        elements.message.textContent = 'Signed in. Sync will start automatically; no restart is needed.';
-        showToast('Proton authentication saved', 'success');
+        elements.message.textContent = t('webAuth.signedIn');
+        showToast(t('toast.authSaved'), 'success');
       } else {
         showWebAuthStep(result);
       }
@@ -162,7 +162,7 @@
     const elements = webAuthElements();
     const value = elements.challengeValue.value;
     setWebAuthBusy(true);
-    elements.message.textContent = 'Verifying…';
+    elements.message.textContent = t('webAuth.verifying');
     try {
       const result = await webAuthRequest('/api/web-auth/challenge', {
         accessToken: document.getElementById('web-auth-access-token').value,
@@ -173,8 +173,8 @@
       if (result.step === 'complete') {
         document.getElementById('web-auth-access-token').value = '';
         elements.challengeForm.classList.add('hidden');
-        elements.message.textContent = 'Signed in. Sync will start automatically; no restart is needed.';
-        showToast('Proton authentication saved', 'success');
+        elements.message.textContent = t('webAuth.signedIn');
+        showToast(t('toast.authSaved'), 'success');
       } else {
         showWebAuthStep(result);
       }
@@ -188,6 +188,23 @@
 
   document.getElementById('web-auth-cancel-button').addEventListener('click', resetWebAuth);
   initializeWebAuth();
+
+  document.getElementById('ui-language').addEventListener('change', async (event) => {
+    try {
+      const response = await fetch('/api/language', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ language: event.target.value }),
+      });
+      if (response.ok) {
+        location.reload();
+        return;
+      }
+    } catch {
+      // Reported below.
+    }
+    showToast(t('toast.languageFailed'), 'error', 5000);
+  });
 
   function renderSyncDirs() {
     const container = document.getElementById('sync-dirs-list');
@@ -206,33 +223,33 @@
       <div class="flex items-center gap-3 p-4 bg-gray-900 border border-gray-700 rounded-lg group">
         <div class="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div>
-            <label class="block text-xs text-gray-500 mb-1">Local Path</label>
+            <label class="block text-xs text-gray-500 mb-1">${escapeHtml(t('mapping.localPath'))}</label>
             <input
               type="text"
               value="${escapeHtml(dir.source_path)}"
               onchange="updateSyncDir(${index}, 'source_path', this.value)"
-              placeholder="/path/to/local/directory"
+              placeholder="${escapeHtml(t('mapping.localPathPlaceholder'))}"
               class="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white font-mono text-sm focus:outline-none focus:border-proton"
             />
           </div>
           <div>
-            <label class="block text-xs text-gray-500 mb-1">Direction</label>
+            <label class="block text-xs text-gray-500 mb-1">${escapeHtml(t('mapping.direction'))}</label>
             <select
               onchange="updateSyncDir(${index}, 'sync_mode', this.value)"
               class="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white text-sm focus:outline-none focus:border-proton"
             >
-              <option value="upload" ${!dir.sync_mode || dir.sync_mode === 'upload' ? 'selected' : ''}>Local → Drive</option>
-              <option value="upload_add" ${dir.sync_mode === 'upload_add' ? 'selected' : ''}>Local → Drive (add only)</option>
-              <option value="two_way" ${dir.sync_mode === 'two_way' ? 'selected' : ''}>Two-way (beta)</option>
+              <option value="upload" ${!dir.sync_mode || dir.sync_mode === 'upload' ? 'selected' : ''}>${escapeHtml(t('mapping.upload'))}</option>
+              <option value="upload_add" ${dir.sync_mode === 'upload_add' ? 'selected' : ''}>${escapeHtml(t('mapping.uploadAdd'))}</option>
+              <option value="two_way" ${dir.sync_mode === 'two_way' ? 'selected' : ''}>${escapeHtml(t('mapping.twoWay'))}</option>
             </select>
           </div>
           <div>
             <div class="flex items-center gap-1 mb-1">
-              <label class="block text-xs text-gray-500">Remote Root</label>
+              <label class="block text-xs text-gray-500">${escapeHtml(t('mapping.remoteRoot'))}</label>
               <div class="relative group">
                                 ${ICON_INFO}
                 <div class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 px-3 py-2 bg-gray-900 border border-gray-600 rounded-lg text-xs text-gray-300 w-96 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-10">
-                  The destination folder in Proton Drive. Must start with / indicating the base of the Proton Drive filesystem.
+                  ${escapeHtml(t('mapping.remoteRootHelp'))}
                 </div>
               </div>
             </div>
@@ -245,21 +262,21 @@
             />
           </div>
           <div class="lg:col-span-3">
-            <label class="block text-xs text-gray-500 mb-1">Exclude folders/files</label>
+            <label class="block text-xs text-gray-500 mb-1">${escapeHtml(t('mapping.exclude'))}</label>
             <textarea
               rows="2"
               oninput="updateSyncDir(${index}, 'exclude_globs', this.value)"
               placeholder="private&#10;*.tmp&#10;**/*.raw"
               class="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white font-mono text-sm focus:outline-none focus:border-proton"
             >${escapeHtml((dir.exclude_globs || []).join('\n'))}</textarea>
-            <p class="mt-1 text-xs text-gray-500">One relative glob per line (e.g. private or *.tmp); only for this mapping. Click Save settings to apply.</p>
-            <button type="button" onclick="saveConfig()" class="mt-2 px-4 py-2 bg-proton hover:bg-proton-dark text-white text-sm font-medium rounded-lg transition-colors">Save settings</button>
+            <p class="mt-1 text-xs text-gray-500">${escapeHtml(t('mapping.excludeHint'))}</p>
+            <button type="button" onclick="saveConfig()" class="mt-2 px-4 py-2 bg-proton hover:bg-proton-dark text-white text-sm font-medium rounded-lg transition-colors">${escapeHtml(t('mapping.save'))}</button>
           </div>
         </div>
         <button
           onclick="removeSyncDir(${index})"
           class="p-2 text-gray-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
-          title="Remove directory"
+          title="${escapeHtml(t('mapping.remove'))}"
         >
                     ${ICON_TRASH}
         </button>
@@ -289,7 +306,7 @@
     }
     if (field === 'sync_mode' && value === 'two_way') {
       const accepted = confirm(
-        'Two-way sync is beta. Remote changes will be downloaded to this local folder. Conflicts and deletes are preserved in a recovery folder. Continue?'
+        t('controls.twoWayConfirm')
       );
       if (!accepted) {
         event.target.value = syncDirs[index].sync_mode || 'upload';
@@ -300,7 +317,7 @@
       const input = event.target;
       if (value && !value.startsWith('/')) {
         input.classList.add('border-red-500');
-        input.setCustomValidity('Remote root must start with /');
+        input.setCustomValidity(t('mapping.remoteRootInvalid'));
         return;
       } else {
         input.classList.remove('border-red-500');
@@ -352,12 +369,12 @@
         }));
         renderSyncDirs();
 
-        showToast('Config updated', 'success');
+        showToast(t('toast.configUpdated'), 'success');
       } else {
-        showToast(result.error || 'Failed to save settings', 'error', 5000);
+        showToast(result.error || t('toast.saveFailed'), 'error', 5000);
       }
     } catch (err) {
-      showToast('Error saving settings', 'error', 5000);
+      showToast(t('toast.saveError'), 'error', 5000);
     }
   }
 
@@ -427,12 +444,12 @@
       } else {
         // Revert on error
         revertToggle(button, knob, isCurrentlyEnabled);
-        showToast('Failed to toggle service', 'error', 3000);
+        showToast(t('toast.toggleFailed'), 'error', 3000);
       }
     } catch (err) {
       // Revert on error
       revertToggle(button, knob, isCurrentlyEnabled);
-      showToast('Error toggling service', 'error', 3000);
+      showToast(t('toast.toggleError'), 'error', 3000);
     }
   }
 

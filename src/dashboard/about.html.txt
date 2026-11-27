@@ -6,33 +6,31 @@
       <img src="/assets/icon.svg" alt="OpenProtonSync" class="h-16 w-16 rounded-2xl" />
       <div>
         <p class="text-xs font-semibold uppercase tracking-[0.2em] text-cyan-300">
-          Community project
+          {{t:about.community}}
         </p>
         <h1 class="mt-1 text-3xl font-semibold text-white">OpenProtonSync</h1>
       </div>
     </div>
     <p class="max-w-2xl text-sm leading-6 text-slate-300">
-      A substantially enhanced Proton Drive sync client for local computers, servers, NAS systems,
-      and Docker, with restart-safe queues, bounded scans, and a live dashboard.
+      {{t:about.intro}}
     </p>
   </section>
 
   <div class="grid gap-6 md:grid-cols-2">
     <section class="rounded-2xl border border-white/8 bg-white/4 p-6">
-      <h2 class="text-lg font-semibold text-white">What it provides</h2>
+      <h2 class="text-lg font-semibold text-white">{{t:about.features}}</h2>
       <ul class="mt-4 space-y-3 text-sm text-slate-400">
-        <li>• Restart-safe process locking</li>
-        <li>• Batched, exclusion-aware project scans</li>
-        <li>• Safe queue rebuilds after mapping changes</li>
-        <li>• Docker authentication without restart</li>
-        <li>• Opt-in two-way sync beta with conflict recovery</li>
+        <li>• {{t:about.featureLocking}}</li>
+        <li>• {{t:about.featureScans}}</li>
+        <li>• {{t:about.featureQueues}}</li>
+        <li>• {{t:about.featureDocker}}</li>
+        <li>• {{t:about.featureTwoWay}}</li>
       </ul>
     </section>
     <section class="rounded-2xl border border-white/8 bg-white/4 p-6">
-      <h2 class="text-lg font-semibold text-white">Open source</h2>
+      <h2 class="text-lg font-semibold text-white">{{t:about.openSource}}</h2>
       <p class="mt-4 text-sm leading-6 text-slate-400">
-        Community-maintained and distributed under GPL-3.0. OpenProtonSync is a fork of the original
-        openprotonsync project and is not affiliated with or endorsed by Proton AG.
+        {{t:about.license}}
       </p>
       <div class="mt-5 flex flex-wrap gap-3">
         <a
@@ -41,7 +39,7 @@
           rel="noopener noreferrer"
           class="inline-flex rounded-lg border border-white/10 px-3 py-2 text-sm font-medium text-cyan-300 transition hover:bg-white/5"
         >
-          View source on GitHub
+          {{t:about.source}}
         </a>
         <a
           href="https://github.com/DamianB-BitFlipper/proton-drive-sync"
@@ -49,13 +47,13 @@
           rel="noopener noreferrer"
           class="inline-flex rounded-lg border border-white/10 px-3 py-2 text-sm font-medium text-slate-300 transition hover:bg-white/5"
         >
-          Original upstream project
+          {{t:about.upstream}}
         </a>
       </div>
     </section>
   </div>
 
   <p class="text-center text-xs text-slate-600">
-    Version <span class="font-mono">{{VERSION}}</span>
+    {{t:about.version}} <span class="font-mono">{{VERSION}}</span>
   </p>
 </div>

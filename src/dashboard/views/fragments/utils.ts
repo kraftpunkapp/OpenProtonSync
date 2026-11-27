@@ -1,6 +1,7 @@
 import { basename } from 'node:path';
 import { SyncEventType, type SyncEventType as SyncEventTypeValue } from '../../../db/schema.js';
 import type { RemoteDeleteBehavior } from '../../../config.js';
+import { t, uiLocale } from '../../i18n/index.js';
 
 export function formatPath(path: string): string {
   return basename(path);
@@ -9,7 +10,7 @@ export function formatPath(path: string): string {
 export function formatTime(date: Date | string | undefined): string {
   if (!date) return '';
   const d = typeof date === 'string' ? new Date(date) : date;
-  return d.toLocaleTimeString();
+  return d.toLocaleTimeString(uiLocale());
 }
 
 export function formatJobAction(
@@ -19,18 +20,18 @@ export function formatJobAction(
 ): string {
   if (eventType === SyncEventType.DELETE) {
     if (!deleteBehavior) {
-      return phase === 'complete' ? 'Removed from Drive' : 'Removing from Drive';
+      return phase === 'complete' ? t('job.removedFromDrive') : t('job.removingFromDrive');
     }
     if (phase === 'complete') {
-      return deleteBehavior === 'trash' ? 'Moved to Drive trash' : 'Deleted from Drive';
+      return deleteBehavior === 'trash' ? t('job.movedToTrash') : t('job.deletedFromDrive');
     }
-    return deleteBehavior === 'trash' ? 'Moving to Drive trash' : 'Deleting from Drive';
+    return deleteBehavior === 'trash' ? t('job.movingToTrash') : t('job.deletingFromDrive');
   }
   if (eventType === SyncEventType.CREATE_DIR) {
-    return phase === 'complete' ? 'Folder created in Drive' : 'Creating folder in Drive';
+    return phase === 'complete' ? t('job.folderCreated') : t('job.creatingFolder');
   }
   if (eventType === SyncEventType.UPDATE) {
-    return phase === 'complete' ? 'Update uploaded' : 'Uploading update';
+    return phase === 'complete' ? t('job.updateUploaded') : t('job.uploadingUpdate');
   }
-  return phase === 'complete' ? 'Uploaded' : 'Uploading';
+  return phase === 'complete' ? t('job.uploaded') : t('job.uploading');
 }

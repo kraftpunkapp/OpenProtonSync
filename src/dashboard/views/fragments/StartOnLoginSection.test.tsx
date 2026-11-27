@@ -1,7 +1,10 @@
-import { describe, expect, test } from 'bun:test';
+import { beforeEach, describe, expect, test } from 'bun:test';
+import { setUiLanguage } from '../../i18n/index.js';
 import { StartOnLoginSection } from './StartOnLoginSection.js';
 
 describe('start-on-login dashboard section', () => {
+  beforeEach(() => setUiLanguage('en'));
+
   test('shows Docker Compose as the source of truth inside a container', () => {
     const html = StartOnLoginSection({ enabled: false, managedByDocker: true })!.toString();
 

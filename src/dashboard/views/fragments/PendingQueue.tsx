@@ -2,6 +2,7 @@ import type { FC } from 'hono/jsx';
 import type { DashboardJob } from './types.js';
 import { formatJobAction, formatPath } from './utils.js';
 import { Icon } from './Icon.js';
+import { t } from '../../i18n/index.js';
 
 type Props = {
   jobs: DashboardJob[];
@@ -19,12 +20,14 @@ export const PendingQueue: FC<Props> = ({ jobs, count, limit }) => {
         <div>
           <h2 class="flex items-center gap-2 text-sm font-semibold text-white">
             <span class="h-2 w-2 rounded-full bg-violet-400"></span>
-            Up next
+            {t('pending.title')}
           </h2>
-          <p class="mt-1 text-xs text-slate-500">Remote operations waiting for a worker slot</p>
+          <p class="mt-1 text-xs text-slate-500">{t('pending.subtitle')}</p>
         </div>
         <div class="flex shrink-0 items-center gap-3">
-          <span class="text-[10px] font-medium uppercase tracking-wider text-slate-600">Live</span>
+          <span class="text-[10px] font-medium uppercase tracking-wider text-slate-600">
+            {t('pending.live')}
+          </span>
           <span class="rounded-full bg-violet-400/10 px-2.5 py-1 text-xs font-semibold text-violet-300">
             {count}
           </span>
@@ -36,8 +39,8 @@ export const PendingQueue: FC<Props> = ({ jobs, count, limit }) => {
         {displayJobs.length === 0 ? (
           <div class="h-full flex flex-col items-center justify-center text-gray-500 space-y-2">
             <Icon name="circle-check" class="h-10 w-10 opacity-20" />
-            <p class="text-sm font-medium text-slate-400">All caught up</p>
-            <p class="text-xs text-slate-600">There are no remote operations waiting.</p>
+            <p class="text-sm font-medium text-slate-400">{t('pending.empty')}</p>
+            <p class="text-xs text-slate-600">{t('pending.emptyHint')}</p>
           </div>
         ) : (
           <div class="space-y-1">
@@ -71,7 +74,7 @@ export const PendingQueue: FC<Props> = ({ jobs, count, limit }) => {
       {isTruncated && (
         <div class="px-5 py-2 border-t border-gray-700 bg-gray-800/30">
           <span class="text-xs text-gray-500">
-            Showing {displayJobs.length} of {count}
+            {t('queue.showing', { shown: displayJobs.length, count })}
           </span>
         </div>
       )}

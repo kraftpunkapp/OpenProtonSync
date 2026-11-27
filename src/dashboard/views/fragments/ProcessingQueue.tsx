@@ -5,6 +5,7 @@ import { formatPath } from './utils.js';
 import { Icon } from './Icon.js';
 import { formatJobAction } from './utils.js';
 import type { RemoteDeleteBehavior } from '../../../config.js';
+import { t } from '../../i18n/index.js';
 
 type Props = {
   jobs: DashboardJob[];
@@ -26,15 +27,15 @@ export const ProcessingQueue: FC<Props> = ({
   const isPaused = syncStatus === 'paused';
   const isActive = syncStatus === 'syncing' && authStatus.status === 'authenticated';
   const title = isPaused
-    ? 'Remote work paused'
+    ? t('processing.paused')
     : isActive
-      ? 'Remote activity'
-      : 'Remote work on hold';
+      ? t('processing.active')
+      : t('processing.onHold');
   const subtitle = isPaused
-    ? 'Resume sync when you are ready'
+    ? t('processing.pausedHint')
     : isActive
-      ? 'Uploads, folder creation and remote deletions in progress'
-      : 'Waiting for a connection and authenticated account';
+      ? t('processing.activeHint')
+      : t('processing.onHoldHint');
   const statusDot = isPaused || !isActive ? 'bg-amber-500' : 'bg-blue-500 animate-pulse';
   const displayJobs = jobs.slice(0, limit);
   const isTruncated = jobs.length > limit;
@@ -62,8 +63,8 @@ export const ProcessingQueue: FC<Props> = ({
         {displayJobs.length === 0 ? (
           <div class="h-full flex flex-col items-center justify-center text-gray-500 space-y-2">
             <Icon name="zap" class="w-10 h-10 opacity-20" />
-            <p class="text-sm font-medium text-slate-400">No remote operations right now</p>
-            <p class="text-xs text-slate-600">New changes will appear here automatically.</p>
+            <p class="text-sm font-medium text-slate-400">{t('processing.empty')}</p>
+            <p class="text-xs text-slate-600">{t('processing.emptyHint')}</p>
           </div>
         ) : (
           <div class="space-y-1">
@@ -103,7 +104,7 @@ export const ProcessingQueue: FC<Props> = ({
       {isTruncated && (
         <div class="px-5 py-2 border-t border-gray-700 bg-gray-800/30">
           <span class="text-xs text-gray-500">
-            Showing {displayJobs.length} of {count}
+            {t('queue.showing', { shown: displayJobs.length, count })}
           </span>
         </div>
       )}

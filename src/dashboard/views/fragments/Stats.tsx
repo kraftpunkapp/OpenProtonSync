@@ -1,6 +1,7 @@
 import type { FC } from 'hono/jsx';
 import type { JobCounts } from './types.js';
 import { Icon } from './Icon.js';
+import { t } from '../../i18n/index.js';
 
 export const Stats: FC<{ counts: JobCounts }> = ({ counts }) => {
   return (
@@ -10,7 +11,9 @@ export const Stats: FC<{ counts: JobCounts }> = ({ counts }) => {
         <div class="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
           <Icon name="clock" class="w-12 h-12 text-amber-500" />
         </div>
-        <dt class="text-xs font-medium uppercase tracking-wider text-slate-500">Waiting</dt>
+        <dt class="text-xs font-medium uppercase tracking-wider text-slate-500">
+          {t('stats.waiting')}
+        </dt>
         <dd class="mt-2 text-3xl font-semibold text-white transition-colors group-hover:text-violet-300">
           {counts.pending}
         </dd>
@@ -21,7 +24,9 @@ export const Stats: FC<{ counts: JobCounts }> = ({ counts }) => {
         <div class="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
           <Icon name="refresh-cw" class="w-12 h-12 text-blue-500" />
         </div>
-        <dt class="text-xs font-medium uppercase tracking-wider text-slate-500">Remote activity</dt>
+        <dt class="text-xs font-medium uppercase tracking-wider text-slate-500">
+          {t('stats.remoteActivity')}
+        </dt>
         <dd class="mt-2 text-3xl font-semibold text-white transition-colors group-hover:text-blue-300">
           {counts.processing}
         </dd>
@@ -32,7 +37,9 @@ export const Stats: FC<{ counts: JobCounts }> = ({ counts }) => {
         <div class="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
           <Icon name="check" class="w-12 h-12 text-green-500" />
         </div>
-        <dt class="text-xs font-medium uppercase tracking-wider text-slate-500">Completed</dt>
+        <dt class="text-xs font-medium uppercase tracking-wider text-slate-500">
+          {t('stats.completed')}
+        </dt>
         <dd class="mt-2 text-3xl font-semibold text-white transition-colors group-hover:text-emerald-300">
           {counts.synced}
         </dd>
@@ -43,7 +50,9 @@ export const Stats: FC<{ counts: JobCounts }> = ({ counts }) => {
         <div class="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
           <Icon name="triangle-alert" class="w-12 h-12 text-red-500" />
         </div>
-        <dt class="text-xs font-medium uppercase tracking-wider text-slate-500">Needs attention</dt>
+        <dt class="text-xs font-medium uppercase tracking-wider text-slate-500">
+          {t('stats.needsAttention')}
+        </dt>
         <dd class="mt-2 text-3xl font-semibold text-white transition-colors group-hover:text-rose-300">
           {counts.blocked}
         </dd>

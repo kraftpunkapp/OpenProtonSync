@@ -424,6 +424,11 @@ export async function runWatchMode(options: SyncOptions): Promise<void> {
     setSyncConcurrency(getConfig().sync_concurrency);
   });
 
+  // The dashboard renders in the language of the configuration it was last sent.
+  onConfigChange('ui_language', () => {
+    sendConfigToDashboard(getConfig(), dryRun);
+  });
+
   let configReloadChain = Promise.resolve();
   const reloadMappings = (): void => {
     configReloadChain = configReloadChain

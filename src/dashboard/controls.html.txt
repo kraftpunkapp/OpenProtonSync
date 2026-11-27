@@ -1,10 +1,10 @@
 <div class="max-w-3xl mx-auto space-y-8">
   <!-- Controls Section -->
   <div>
-    <p class="text-xs font-semibold uppercase tracking-[0.2em] text-cyan-300 mb-2">Service</p>
-    <h2 class="text-3xl font-semibold text-white mb-2">Settings</h2>
+    <p class="text-xs font-semibold uppercase tracking-[0.2em] text-cyan-300 mb-2">{{t:controls.service}}</p>
+    <h2 class="text-3xl font-semibold text-white mb-2">{{t:controls.title}}</h2>
     <p class="text-sm text-gray-400 mb-6">
-      Control synchronization and map local folders to Proton Drive destinations.
+      {{t:controls.intro}}
     </p>
 
     <!-- First row: Pause/Resume and Shut Down -->
@@ -25,40 +25,55 @@
     </div>
   </div>
 
+  <div class="bg-gray-800 rounded-xl border border-gray-700 p-6">
+    <div class="flex items-center justify-between gap-5">
+      <div>
+        <h3 class="text-lg font-semibold text-white">{{t:language.title}}</h3>
+        <p class="text-sm text-gray-400">{{t:language.help}}</p>
+      </div>
+      <select
+        id="ui-language"
+        aria-label="{{t:language.title}}"
+        class="px-3 py-2 bg-gray-900 border border-gray-600 rounded-lg text-white text-sm focus:outline-none focus:border-proton"
+      >
+        <option value="en" {{LANG_EN_SELECTED}}>English</option>
+        <option value="fr" {{LANG_FR_SELECTED}}>Français</option>
+      </select>
+    </div>
+  </div>
+
   <div>
-    <h2 class="text-2xl font-semibold text-white mb-2">Dashboard security</h2>
+    <h2 class="text-2xl font-semibold text-white mb-2">{{t:security.title}}</h2>
     <p class="text-sm text-gray-400 mb-6">
-      Optionally require a username and password before the dashboard or its API can be accessed.
+      {{t:security.intro}}
     </p>
     <form id="dashboard-auth-form" class="bg-gray-800 rounded-xl border border-gray-700 p-6 space-y-4">
       <label class="flex items-center gap-3 text-sm text-gray-200">
         <input id="dashboard-auth-enabled" type="checkbox" class="accent-proton" />
-        Protect the web interface
+        {{t:security.protect}}
       </label>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
-          <label for="dashboard-auth-username" class="block text-xs text-gray-500 mb-1">Username</label>
+          <label for="dashboard-auth-username" class="block text-xs text-gray-500 mb-1">{{t:security.username}}</label>
           <input id="dashboard-auth-username" type="text" minlength="3" autocomplete="username" class="w-full px-3 py-2 bg-gray-900 border border-gray-600 rounded-lg text-white focus:outline-none focus:border-proton" />
         </div>
         <div>
-          <label for="dashboard-auth-password" class="block text-xs text-gray-500 mb-1">New password</label>
-          <input id="dashboard-auth-password" type="password" minlength="12" autocomplete="new-password" placeholder="Leave blank to keep current password" class="w-full px-3 py-2 bg-gray-900 border border-gray-600 rounded-lg text-white focus:outline-none focus:border-proton" />
+          <label for="dashboard-auth-password" class="block text-xs text-gray-500 mb-1">{{t:security.newPassword}}</label>
+          <input id="dashboard-auth-password" type="password" minlength="12" autocomplete="new-password" placeholder="{{t:security.keepPassword}}" class="w-full px-3 py-2 bg-gray-900 border border-gray-600 rounded-lg text-white focus:outline-none focus:border-proton" />
         </div>
       </div>
       <p class="text-xs text-amber-300/90">
-        Passwords must be at least 12 characters and are stored as a salted scrypt hash. Use HTTPS
-        when accessing the dashboard over a network.
+        {{t:security.passwordHint}}
       </p>
-      <button type="submit" class="px-4 py-2 bg-proton hover:bg-proton-dark text-white text-sm font-medium rounded-lg transition-colors">Save dashboard security</button>
+      <button type="submit" class="px-4 py-2 bg-proton hover:bg-proton-dark text-white text-sm font-medium rounded-lg transition-colors">{{t:security.save}}</button>
     </form>
   </div>
 
   <!-- Secure Proton authentication (explicit server-side opt-in) -->
   <div id="web-auth-section" class="hidden">
-    <h2 class="text-2xl font-semibold text-white mb-2">Proton account</h2>
+    <h2 class="text-2xl font-semibold text-white mb-2">{{t:webAuth.title}}</h2>
     <p class="text-sm text-gray-400 mb-6">
-      Sign in without opening a container shell. Credentials are sent only to Proton and reusable
-      session tokens are stored in the encrypted config volume.
+      {{t:webAuth.intro}}
     </p>
 
     <div class="bg-gray-800 rounded-xl border border-gray-700 p-6">
@@ -67,7 +82,7 @@
       <form id="web-auth-login-form" class="space-y-4" autocomplete="on">
         <div>
           <label for="web-auth-access-token" class="block text-xs text-gray-400 mb-1.5"
-            >Dashboard login token</label
+            >{{t:webAuth.accessToken}}</label
           >
           <input
             id="web-auth-access-token"
@@ -82,7 +97,7 @@
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label for="web-auth-username" class="block text-xs text-gray-400 mb-1.5"
-              >Proton email or username</label
+              >{{t:webAuth.username}}</label
             >
             <input
               id="web-auth-username"
@@ -95,7 +110,7 @@
           </div>
           <div>
             <label for="web-auth-password" class="block text-xs text-gray-400 mb-1.5"
-              >Proton password</label
+              >{{t:webAuth.password}}</label
             >
             <input
               id="web-auth-password"
@@ -112,7 +127,7 @@
           type="submit"
           class="px-4 py-2 bg-proton hover:bg-proton-dark text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-50"
         >
-          Sign in securely
+          {{t:webAuth.signIn}}
         </button>
       </form>
 
@@ -122,7 +137,7 @@
             id="web-auth-challenge-label"
             for="web-auth-challenge-value"
             class="block text-xs text-gray-400 mb-1.5"
-            >Two-factor authentication code</label
+            >{{t:webAuth.twoFactor}}</label
           >
           <input
             id="web-auth-challenge-value"
@@ -140,35 +155,34 @@
             type="submit"
             class="px-4 py-2 bg-proton hover:bg-proton-dark text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-50"
           >
-            Continue
+            {{t:action.continue}}
           </button>
           <button
             id="web-auth-cancel-button"
             type="button"
             class="px-4 py-2 bg-gray-700 hover:bg-gray-600 text-white text-sm rounded-lg"
           >
-            Cancel
+            {{t:action.cancel}}
           </button>
         </div>
       </form>
 
       <p id="web-auth-message" class="mt-4 text-sm text-gray-400" aria-live="polite"></p>
       <p class="mt-4 text-xs text-gray-500">
-        The Proton password and 2FA code are never written to disk or logs. An unfinished login
-        expires after five minutes. HTTPS is mandatory outside localhost.
+        {{t:webAuth.privacy}}
       </p>
     </div>
   </div>
 
   <!-- Settings Section -->
   <div>
-    <h2 class="text-2xl font-semibold text-white mb-6">Backup configuration</h2>
+    <h2 class="text-2xl font-semibold text-white mb-6">{{t:backup.title}}</h2>
 
     <!-- CLI Hint -->
     <div
       class="text-sm text-gray-400 bg-gray-800/50 rounded-lg px-4 py-3 border border-gray-700/50 mb-6"
     >
-      Choose upload-only or enable two-way beta per mapping. Advanced options remain available through
+      {{t:backup.cliHint}}
       <code class="text-gray-300 bg-gray-700 px-1.5 py-0.5 rounded">openprotonsync config</code>.
     </div>
 
@@ -176,14 +190,13 @@
       <!-- Sync Concurrency -->
       <div class="bg-gray-800 rounded-xl border border-gray-700 p-6">
         <div class="flex items-center gap-2 mb-4">
-          <h3 class="text-lg font-semibold text-white">Sync Concurrency</h3>
+          <h3 class="text-lg font-semibold text-white">{{t:concurrency.title}}</h3>
           <div class="relative group">
             {{ICON_INFO}}
             <div
               class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 px-3 py-2 bg-gray-900 border border-gray-600 rounded-lg text-xs text-gray-300 w-96 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-10"
             >
-              Number of parallel uploads. Large folder trees are discovered in bounded batches; a
-              value between 1 and 4 is recommended for most systems.
+              {{t:concurrency.help}}
             </div>
           </div>
         </div>
@@ -207,28 +220,28 @@
       <!-- Sync Directories -->
       <div class="bg-gray-800 rounded-xl border border-gray-700 p-6">
         <div class="flex items-center justify-between mb-4">
-          <h3 class="text-lg font-semibold text-white">Sync Directories</h3>
+          <h3 class="text-lg font-semibold text-white">{{t:dirs.title}}</h3>
           <button
             hx-get="/api/modal/add-directory"
             hx-target="body"
             hx-swap="beforeend"
             class="flex items-center gap-2 px-4 py-2 bg-proton hover:bg-proton-dark text-white text-sm font-medium rounded-lg transition-colors"
           >
-            {{ICON_PLUS}} Add Directory
+            {{ICON_PLUS}} {{t:dirs.add}}
           </button>
         </div>
 
         <div class="mb-4 p-4 bg-gray-900 border border-gray-700 rounded-lg">
-          <h4 class="text-sm font-medium text-white mb-2">Global exclusions (including configured defaults)</h4>
-          <p class="text-xs text-gray-400 mb-2">These apply to every mapping, in addition to the exclusions entered below.</p>
+          <h4 class="text-sm font-medium text-white mb-2">{{t:dirs.globalExclusions}}</h4>
+          <p class="text-xs text-gray-400 mb-2">{{t:dirs.globalExclusionsHint}}</p>
           <p class="font-mono text-sm text-gray-300">{{GLOBAL_EXCLUSIONS}}</p>
-          <h4 class="text-sm font-medium text-white mt-2 mb-2">Always excluded for safety</h4>
+          <h4 class="text-sm font-medium text-white mt-2 mb-2">{{t:dirs.alwaysExcluded}}</h4>
           <p class="font-mono text-sm text-gray-300">{{ALWAYS_EXCLUSIONS}}</p>
         </div>
         <div id="sync-dirs-list" class="space-y-3">{{SYNC_DIRS_HTML}}</div>
 
         <div id="no-dirs-message" class="hidden text-center py-2 text-gray-500">
-          <p>No sync directories configured</p>
+          <p>{{t:dirs.empty}}</p>
         </div>
       </div>
 
@@ -240,7 +253,7 @@
           hx-swap="none"
           class="flex items-center gap-1 px-4 py-2 bg-proton hover:bg-proton-dark text-white text-sm font-medium rounded-lg transition-colors"
         >
-          Open dashboard {{ICON_ARROW_RIGHT}}
+          {{t:controls.openDashboard}} {{ICON_ARROW_RIGHT}}
         </button>
       </div>
     </div>
