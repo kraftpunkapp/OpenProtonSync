@@ -1348,8 +1348,10 @@ export async function startTwoWaySync(
         rootResult.value.uid,
         normalizeRemoteRoot(syncDir.remote_root).split('/').filter(Boolean)
       );
-      if (!remoteRootUid) return false;
-      const { treeEventScopeId } = await client.getNode(remoteRootUid);
+      // A remote root not created yet (for example by the first upload) will belong to the
+      // My Files volume: its events, including that creation, are followed from there. Until
+      // the mapping reconciles, it covers no event and the cursor of the scope does not move.
+      const { treeEventScopeId } = await client.getNode(remoteRootUid ?? rootResult.value.uid);
       if (!treeEventScopeId) return false;
 
       let schedules = scopeSchedules.get(treeEventScopeId);
