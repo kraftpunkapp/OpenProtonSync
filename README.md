@@ -214,7 +214,9 @@ The first two-way scan is deliberately conservative:
 
 After a conflict, the local version stays at its normal path and is uploaded as a new revision of
 the Drive file; the remote version remains in `.proton-sync-conflicts` and in the Drive history.
-Keep whichever version you want at the normal path: a later edit is uploaded as usual.
+Until that upload has succeeded, a further Drive edit is copied to `.proton-sync-conflicts` too:
+the local version is never replaced by a download. Keep whichever version you want at the normal
+path: a later edit is uploaded as usual.
 
 Two-way limits to know:
 

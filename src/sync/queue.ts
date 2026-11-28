@@ -315,6 +315,25 @@ export function cleanupOrphanedJobs(dryRun: boolean, tx: Tx): void {
   }
 }
 
+/**
+ * True when an upload of a local path is queued and not done yet: pending, waiting for a
+ * retry, being processed or blocked. A queued delete is not an upload.
+ */
+export function hasQueuedUpload(localPath: string, tx: Tx): boolean {
+  const job = tx
+    .select({ id: schema.syncJobs.id })
+    .from(schema.syncJobs)
+    .where(
+      and(
+        eq(schema.syncJobs.localPath, localPath),
+        ne(schema.syncJobs.status, SyncJobStatus.SYNCED),
+        inArray(schema.syncJobs.eventType, [SyncEventType.CREATE_FILE, SyncEventType.UPDATE])
+      )
+    )
+    .get();
+  return job !== undefined;
+}
+
 /** Remove a job that became stale or excluded after it was queued. */
 export function discardJob(jobId: number, localPath: string, dryRun: boolean, tx: Tx): void {
   if (dryRun) {

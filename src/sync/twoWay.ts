@@ -21,7 +21,7 @@ import { computeFileSha1, deleteChangeToken, getFileState, storeFileState } from
 import { isPathExcluded } from './exclusions.js';
 import { buildRemotePath, isLocalPathInside, normalizeRemoteRoot } from './paths.js';
 import { deleteNodeMapping, setNodeMapping } from './nodes.js';
-import { enqueueJob, requeueBlockedJobs } from './queue.js';
+import { enqueueJob, hasQueuedUpload, requeueBlockedJobs } from './queue.js';
 import { allowsRemoteDelete } from './syncMode.js';
 import { markRemoteApplication } from './remoteEcho.js';
 import { purgeStaleTwoWayBaselines } from './staleBaseline.js';
@@ -598,10 +598,16 @@ export async function recordUploadedBaseline(
   }
 }
 
-function datedSafetyPath(syncDir: SyncDir, kind: 'conflicts' | 'recovery', localPath: string) {
+/** `suffix` sets apart the dated folder of two copies made at the same instant. */
+function datedSafetyPath(
+  syncDir: SyncDir,
+  kind: 'conflicts' | 'recovery',
+  localPath: string,
+  suffix = ''
+) {
   const relativePath = relative(syncDir.source_path, localPath);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  return join(syncDir.source_path, `.proton-sync-${kind}`, stamp, relativePath);
+  return join(syncDir.source_path, `.proton-sync-${kind}`, `${stamp}${suffix}`, relativePath);
 }
 
 async function moveToRecovery(syncDir: SyncDir, localPath: string, dryRun: boolean): Promise<void> {
@@ -763,15 +769,33 @@ async function reconcileFile(
     return;
   }
 
-  const localChanged = baseline
-    ? !localBaseline?.contentSha1 || localBaseline.contentSha1.toLowerCase() !== localSha1
-    : true;
+  const contentChanged =
+    !localBaseline?.contentSha1 || localBaseline.contentSha1.toLowerCase() !== localSha1;
+  // A local version is synced only once uploaded: while its upload is queued (pending, retried
+  // or blocked), it is a local change, whatever state an earlier version may have stored.
+  const uploadQueued = db.transaction((tx) => hasQueuedUpload(localPath, tx));
+  const localChanged = baseline ? contentChanged || uploadQueued : true;
   const action = decideTwoWayFileAction({
     hasPrevious: Boolean(baseline),
     hashesMatch,
     remoteChanged,
     localChanged,
   });
+
+  if (action === 'keep_local') {
+    if (contentChanged && !uploadQueued) {
+      // Nothing uploads this local version any more (a purged or dropped job, a move the
+      // watcher did not report): queue it, over a remote file unchanged since the baseline.
+      logger.info(`[two-way beta] Local change not queued, queued for upload: ${localPath}`);
+      if (!dryRun) {
+        db.transaction((tx) =>
+          queueJob(syncDir, SyncEventType.UPDATE, localPath, currentToken, tx)
+        );
+      }
+    }
+    storeRemoteState(syncDir, node, localPath, remotePath, dryRun);
+    return;
+  }
 
   if (action === 'download') {
     await downloadAtomic(client, node, localPath, syncDir, dryRun);
@@ -780,20 +804,23 @@ async function reconcileFile(
   }
 
   if (action === 'conflict') {
-    const conflictPath = datedSafetyPath(syncDir, 'conflicts', localPath);
+    let conflictPath = datedSafetyPath(syncDir, 'conflicts', localPath);
+    // Never replace a conflict copy an earlier pass of the same instant kept.
+    if (existsSync(conflictPath)) {
+      conflictPath = datedSafetyPath(syncDir, 'conflicts', localPath, `-${crypto.randomUUID()}`);
+    }
     logger.warn(`[two-way beta] Conflict preserved: remote copy -> ${conflictPath}`);
     await downloadAtomic(client, node, conflictPath, syncDir, dryRun);
     if (!dryRun) {
       // The remote copy is safe (conflict folder, and the Drive history): the local version
-      // is now uploaded over it. The job is stored, so it survives a restart; the stored
-      // states make the next passes see no change on either side, so nothing is copied again.
+      // is now uploaded over it. The job is stored, so it survives a restart. The local state
+      // is left as it was: the local version counts as synced only once the upload stores
+      // it, so a remote edit meanwhile is another conflict, never a download over it. The
+      // stored remote state makes the next passes see no remote change: nothing is copied again.
       const current = await stat(localPath);
       const token = `${current.mtimeMs}:${current.size}`;
       logger.info(`[two-way beta] Conflict: local version queued for upload: ${localPath}`);
-      db.transaction((tx) => {
-        storeFileState(localPath, token, localSha1, false, tx);
-        queueJob(syncDir, SyncEventType.UPDATE, localPath, token, tx);
-      });
+      db.transaction((tx) => queueJob(syncDir, SyncEventType.UPDATE, localPath, token, tx));
     }
   }
 
