@@ -22,7 +22,7 @@ import {
 import { BLOCKED_RETENTION_MS, SYNCED_RETENTION_MS } from '../sync/queue.js';
 import { listTwoWayErrors } from '../sync/twoWayStatus.js';
 
-const RECENT_LIMIT = 5;
+const RECENT_LIMIT = 2;
 
 export type MenuState =
   | 'stopped'

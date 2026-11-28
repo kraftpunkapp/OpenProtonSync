@@ -70,7 +70,7 @@ describe('readSnapshot', () => {
     clearRuntimeState();
   });
 
-  test('lists the five latest uploads and removes nothing', () => {
+  test('lists the two latest uploads and removes nothing', () => {
     for (let i = 1; i <= 6; i++) addJob(`f${i}`, { finishedAt: hoursAgo(7 - i) });
     addJob('gone', { eventType: 'DELETE', finishedAt: hoursAgo(0.1) });
     addJob('old', { finishedAt: hoursAgo(25) });
@@ -79,7 +79,7 @@ describe('readSnapshot', () => {
 
     const snapshot = readSnapshot(now);
 
-    expect(snapshot.recent.map((file) => file.name)).toEqual(['f6', 'f5', 'f4', 'f3', 'f2']);
+    expect(snapshot.recent.map((file) => file.name)).toEqual(['f6', 'f5']);
     expect(snapshot.blocked).toBe(0);
     expect(db.select().from(schema.syncJobs).all().length).toBe(before);
   });
