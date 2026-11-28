@@ -159,6 +159,18 @@ folders), the running program keeps its previous configuration and shows the rea
 the dashboard until a valid configuration is saved. A settings page left open while the mappings
 changed elsewhere refuses to save; reload it and try again.
 
+## Menu bar (macOS, SwiftBar)
+
+With [SwiftBar](https://github.com/swiftbar/SwiftBar), a menu bar icon shows the state at a glance (green: all
+good, blinking blue: syncing, orange: paused or to check, red: sign-in failed or blocked files, grey: stopped),
+the storage bar, the latest uploads, pause/resume and a link to the dashboard. The plugin expects the program in
+`~/.local/bin`. Copy it into a folder of its own, then choose that folder in SwiftBar:
+
+```bash
+mkdir -p ~/.config/openprotonsync/swiftbar
+cp swiftbar/openprotonsync.sh ~/.config/openprotonsync/swiftbar/
+```
+
 ## Exclusions
 
 The configurable exclusion list starts empty: OpenProtonSync does not decide which of your regular
@@ -344,6 +356,19 @@ En double sens :
 - des noms du Drive que le Mac ne distingue pas (majuscules, accents) ne sont pas synchronisés et sont signalés ;
 - en ajout seul, un fichier remplacé sous le même nom pendant que le programme est arrêté devient une nouvelle
   version ; l'ancienne reste dans l'historique du Drive.
+
+## Barre des menus (macOS, SwiftBar)
+
+Avec [SwiftBar](https://github.com/swiftbar/SwiftBar), une icône dans la barre des menus montre l'état d'un coup
+d'œil (vert : tout va bien, bleu clignotant : synchro en cours, orange : en pause ou à vérifier, rouge :
+connexion impossible ou fichiers bloqués, gris : arrêté), l'espace Drive, les derniers envois, la pause et un
+lien vers le tableau de bord. Le plugin attend le programme dans `~/.local/bin`. Copiez-le dans un dossier à
+lui, puis choisissez ce dossier dans SwiftBar :
+
+```bash
+mkdir -p ~/.config/openprotonsync/swiftbar
+cp swiftbar/openprotonsync.sh ~/.config/openprotonsync/swiftbar/
+```
 
 ## Exclusions
 
