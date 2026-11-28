@@ -236,8 +236,8 @@ make pre-commit
 make build
 ```
 
-One upstream test about Windows paths fails on macOS. The Docker and packaging files come from OpenProtonSync
-and are not maintained here; see the [upstream README](https://github.com/Robje007/OpenProtonSync#readme).
+One upstream test about Windows paths fails on macOS. The Docker, packaging and release automation files of
+OpenProtonSync are not kept in this fork; see the [upstream repository](https://github.com/Robje007/OpenProtonSync).
 
 ## License
 

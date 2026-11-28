@@ -1,8 +1,0 @@
-[Desktop Entry]
-Name=OpenProtonSync
-Comment=Sync local directories to Proton Drive cloud storage
-Exec=openprotonsync
-Icon=openprotonsync
-Type=Application
-Terminal=true
-Categories=Utility;Network;FileTransfer;
