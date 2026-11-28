@@ -42,6 +42,7 @@ import {
 } from './service/index.js';
 import { startDashboardMode } from '../dashboard/app.js';
 import { runOneShotSync, runWatchMode, closeWatcher } from '../sync/index.js';
+import { clearRuntimeState } from '../runtimeState.js';
 import { isDocker } from '../environment.js';
 
 // ============================================================================
@@ -283,6 +284,8 @@ export async function startCommand(options: StartOptions): Promise<void> {
     logger.error('Another instance is already running. Use `openprotonsync stop` to stop it.');
     process.exit(1);
   }
+
+  clearRuntimeState();
 
   // Set paused flag if --paused was passed
   if (options.paused) {

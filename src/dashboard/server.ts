@@ -10,6 +10,7 @@ import { jobEvents, type JobEvent } from '../sync/queue.js';
 import { twoWayStatusEvents } from '../sync/twoWayStatus.js';
 import { configStatusEvents } from '../configStatus.js';
 import { logger } from '../logger.js';
+import { setRuntimeAuth, setRuntimeQuota } from '../runtimeState.js';
 import type { Config } from '../config.js';
 import type { StorageQuota } from '../proton/quota.js';
 import {
@@ -225,6 +226,7 @@ export function sendConfigToDashboard(config: Config, dryRun: boolean): void {
  */
 export function sendQuotaToDashboard(quota: StorageQuota): void {
   currentQuota = quota;
+  setRuntimeQuota(quota);
   sendToChild({ type: 'quota', quota });
 }
 
@@ -281,6 +283,7 @@ export function sendStatusToDashboard(options?: {
   // Update stored state based on options
   if (options?.auth) {
     currentAuthStatus = options.auth;
+    setRuntimeAuth(options.auth.status);
   }
   if (options?.paused !== undefined) {
     lastSyncHeartbeat = Date.now();

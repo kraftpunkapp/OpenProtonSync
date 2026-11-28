@@ -13,6 +13,7 @@ import { and, eq, like, or } from 'drizzle-orm';
 import { db, type Tx } from '../db/index.js';
 import { fileState, nodeMapping, remoteSyncState, SyncEventType } from '../db/schema.js';
 import { logger } from '../logger.js';
+import { beginDownload } from '../runtimeState.js';
 import type { Config, SyncDir } from '../config.js';
 import type { NodeData, ProtonDriveClient } from '../proton/types.js';
 import { traverseRemotePath } from '../proton/utils.js';
@@ -648,6 +649,20 @@ async function downloadAtomic(
   logger.info(`[two-way beta] Downloading ${destination}`);
   if (dryRun) return;
 
+  const done = beginDownload();
+  try {
+    await writeDownload(client, node, destination, syncDir);
+  } finally {
+    done();
+  }
+}
+
+async function writeDownload(
+  client: ProtonDriveClient,
+  node: NodeData,
+  destination: string,
+  syncDir: SyncDir
+): Promise<void> {
   const tempDir = join(syncDir.source_path, '.proton-sync-tmp');
   await mkdir(tempDir, { recursive: true });
   await mkdir(dirname(destination), { recursive: true });
