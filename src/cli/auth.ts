@@ -158,6 +158,18 @@ export async function createClientFromTokens(
   await initCrypto();
 
   const auth = new ProtonAuth();
+  // Refresh tokens are single-use: one rotated by a 401 during the restore must be stored at
+  // once, even if the restore fails afterwards. getReusableCredentials cannot serve here, as
+  // the user ID is only set later in the restore.
+  auth.onTokenRefresh = async () => {
+    const refreshed = await auth.refreshToken();
+    await storeCredentials({
+      ...credentials,
+      AccessToken: refreshed.AccessToken,
+      RefreshToken: refreshed.RefreshToken,
+    });
+    logger.info(`Token refreshed for ${credentials.username}.`);
+  };
   const session = await auth.restoreSession(credentials);
 
   // Create refresh callback that updates tokens and persists to keychain
