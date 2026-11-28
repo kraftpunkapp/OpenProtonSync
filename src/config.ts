@@ -12,6 +12,7 @@ import { logger } from './logger.js';
 import { isDocker } from './environment.js';
 import { getConfigDir, ensureDir, chownToEffectiveUser } from './paths.js';
 import { registerSignalHandler, sendSignal } from './signals.js';
+import { clearConfigReloadError, setConfigReloadError } from './configStatus.js';
 import {
   findOverlappingSyncDir,
   isLocalPathConfigured,
@@ -320,6 +321,7 @@ function parseConfig(throwOnError: boolean): Config | null {
 export function getConfig(): Config {
   if (!currentConfig) {
     currentConfig = parseConfig(true)!;
+    clearConfigReloadError();
   }
   return currentConfig;
 }
@@ -341,13 +343,20 @@ function isEqual<T>(a: T, b: T): boolean {
  */
 function reloadConfig(): void {
   const oldConfig = currentConfig;
-  const newConfig = parseConfig(false);
-  if (!newConfig) {
+  let newConfig: Config;
+  try {
+    newConfig = parseConfig(true)!;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.error(message);
     logger.warn('Config reload failed, keeping previous config');
+    // Shown on the dashboard until a configuration is accepted again.
+    setConfigReloadError(message);
     return;
   }
 
   currentConfig = newConfig;
+  clearConfigReloadError();
   logger.info('Config reloaded');
 
   if (!oldConfig) return;

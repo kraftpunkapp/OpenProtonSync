@@ -28,7 +28,12 @@ import {
   deleteNodeMapping,
   deleteNodeMappingsUnderPath,
 } from './nodes.js';
-import { storeFileState, deleteChangeToken, deleteChangeTokensUnderPath } from './fileState.js';
+import {
+  storeFileState,
+  deleteChangeToken,
+  deleteChangeTokensUnderPath,
+  getFileState,
+} from './fileState.js';
 import { isPathExcluded } from './exclusions.js';
 import { buildRemotePath, findSyncDirForJob } from './paths.js';
 import { allowsRemoteDelete } from './syncMode.js';
@@ -136,14 +141,15 @@ async function createNodeOrThrow(
   client: ProtonDriveClient,
   localPath: string,
   remotePath: string,
-  dryRun: boolean
+  dryRun: boolean,
+  keepExistingRemote = false
 ): Promise<{
   nodeUid: string;
   parentNodeUid: string;
   isDirectory: boolean;
   contentSha1: string | null;
 }> {
-  const result = await createNode(client, localPath, remotePath, dryRun);
+  const result = await createNode(client, localPath, remotePath, dryRun, { keepExistingRemote });
   if (!result.success || !result.nodeUid) {
     throw new Error(result.error ?? 'createNode returned success but no nodeUid');
   }
@@ -307,11 +313,17 @@ async function processJob(client: ProtonDriveClient, job: Job, dryRun: boolean):
       case SyncEventType.UPDATE: {
         const typeLabel = eventType === SyncEventType.CREATE_FILE ? 'Creating' : 'Updating';
         logger.info(`${typeLabel}: ${remotePath}`);
+        // Add-only: a local file never synced from this path (whatever event queued it) must
+        // not become a revision of a different remote file that happens to share its name.
+        const keepExistingRemote =
+          syncDir.sync_mode === 'upload_add' &&
+          db.transaction((tx) => getFileState(localPath, tx)) === null;
         const { nodeUid, parentNodeUid, isDirectory, contentSha1 } = await createNodeOrThrow(
           client,
           localPath,
           remotePath,
-          dryRun
+          dryRun,
+          keepExistingRemote
         );
         logger.info(`Success: ${remotePath} -> ${nodeUid}`);
         // Store node mapping and file state for future operations

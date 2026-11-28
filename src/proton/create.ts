@@ -2,7 +2,8 @@
  * Proton Drive - Create File or Directory
  *
  * Creates a file or directory on Proton Drive.
- * - For files: uploads the file content. If the file exists, creates a new revision.
+ * - For files: uploads the file content. If the file exists, creates a new revision, or
+ *   (keepExistingRemote) renames the existing file to a kept name first.
  * - For directories: creates an empty directory. If it exists, does nothing.
  *
  * Path handling:
@@ -14,6 +15,7 @@ import { statSync, type Stats } from 'fs';
 import { extname } from 'path';
 import type {
   CreateProtonDriveClient,
+  RelocateProtonDriveClient,
   UploadMetadata,
   UploadController,
   CreateResult,
@@ -152,15 +154,83 @@ function guessMediaType(filePath: string): string {
 }
 
 // ============================================================================
+// Kept Copies
+// ============================================================================
+
+/** Client able to rename the remote file a new local file must not overwrite. */
+export type KeepingProtonDriveClient = CreateProtonDriveClient &
+  Pick<RelocateProtonDriveClient, 'renameNode'>;
+
+function pad(value: number, length = 2): string {
+  return String(value).padStart(length, '0');
+}
+
+/** "<name> (kept YYYY-MM-DD HHMMSS[ n]).<ext>", in local time. */
+function keptName(fileName: string, now: Date, attempt: number): string {
+  const ext = extname(fileName);
+  const base = ext ? fileName.slice(0, -ext.length) : fileName;
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const time = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const suffix = attempt > 1 ? ` ${attempt}` : '';
+  return `${base} (kept ${date} ${time}${suffix})${ext}`;
+}
+
+/** A kept name that no child of the folder uses, even in another Unicode form. */
+async function uniqueKeptName(
+  client: CreateProtonDriveClient,
+  folderUid: string,
+  fileName: string
+): Promise<string> {
+  const taken = new Set<string>();
+  for await (const node of client.iterateFolderChildren(folderUid)) {
+    if (node.ok && node.value) taken.add(node.value.name.normalize('NFC'));
+  }
+  const now = new Date();
+  for (let attempt = 1; ; attempt++) {
+    const name = keptName(fileName, now, attempt);
+    if (!taken.has(name.normalize('NFC'))) return name;
+  }
+}
+
+/**
+ * Move an existing remote file out of the way of a new local file of the same name.
+ * Throws when the rename fails: the upload must then wait for a retry.
+ */
+async function keepExistingFile(
+  client: KeepingProtonDriveClient,
+  folderUid: string,
+  fileUid: string,
+  fileName: string
+): Promise<void> {
+  const name = await uniqueKeptName(client, folderUid, fileName);
+  const result = await client.renameNode(fileUid, name);
+  if (!result.ok) {
+    const reason = result.error instanceof Error ? result.error.message : String(result.error);
+    throw new Error(`Failed to keep existing remote file "${fileName}" as "${name}": ${reason}`);
+  }
+  logger.info(`[add-only] Kept existing remote file "${fileName}" as "${name}"`);
+}
+
+// ============================================================================
 // File Upload
 // ============================================================================
 
+/** Options of an upload. */
+export interface UploadOptions {
+  /**
+   * A different (or unverifiable) remote file of the same name is renamed to a kept name
+   * instead of receiving a new revision. For new local files of add-only mappings.
+   */
+  keepExistingRemote?: boolean;
+}
+
 async function uploadFile(
-  client: CreateProtonDriveClient,
+  client: KeepingProtonDriveClient,
   targetFolderUid: string,
   localFilePath: string,
   fileName: string,
-  fileStat: Stats
+  fileStat: Stats,
+  options: UploadOptions
 ): Promise<{ nodeUid: string; contentSha1: string | null }> {
   const fileSize = Number(fileStat.size);
 
@@ -210,13 +280,20 @@ async function uploadFile(
         logger.debug(`No SHA1 digest available for ${fileName}, uploading`);
       }
     } catch (error) {
-      // If metadata parsing fails, fall through to uploading a revision
+      // If metadata parsing fails, fall through to uploading (a revision, or a kept copy)
       logger.warn(`Failed to compare remote metadata for ${fileName}: ${error}`);
     }
 
-    const revisionUploader = await client.getFileRevisionUploader(existingFile.uid, metadata);
-    const webStream = Bun.file(localFilePath).stream();
-    uploadController = await revisionUploader.uploadFromStream(webStream, []);
+    if (options.keepExistingRemote) {
+      await keepExistingFile(client, targetFolderUid, existingFile.uid, existingFile.name);
+      const fileUploader = await client.getFileUploader(targetFolderUid, fileName, metadata);
+      const webStream = Bun.file(localFilePath).stream();
+      uploadController = await fileUploader.uploadFromStream(webStream, []);
+    } else {
+      const revisionUploader = await client.getFileRevisionUploader(existingFile.uid, metadata);
+      const webStream = Bun.file(localFilePath).stream();
+      uploadController = await revisionUploader.uploadFromStream(webStream, []);
+    }
   } else {
     const fileUploader = await client.getFileUploader(targetFolderUid, fileName, metadata);
     const webStream = Bun.file(localFilePath).stream();
@@ -257,13 +334,15 @@ async function createDirectory(
  * @param localPath - The local file path to read from (e.g., "/Users/foo/my_files/bar.txt")
  * @param remotePath - The remote path on Proton Drive (e.g., "backup/my_files/bar.txt")
  * @param dryRun - If true, skip network calls and return dummy result
+ * @param options - See UploadOptions
  * @returns CreateResult with success status and node UID
  */
 export async function createNode(
-  client: CreateProtonDriveClient,
+  client: KeepingProtonDriveClient,
   localPath: string,
   remotePath: string,
-  dryRun = false
+  dryRun = false,
+  options: UploadOptions = {}
 ): Promise<CreateResult> {
   if (dryRun) {
     return {
@@ -343,7 +422,8 @@ export async function createNode(
         targetFolderUid,
         localPath,
         name,
-        pathStat
+        pathStat,
+        options
       );
       return {
         success: true,

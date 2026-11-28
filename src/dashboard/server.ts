@@ -8,6 +8,7 @@
 import { type Subprocess } from 'bun';
 import { jobEvents, type JobEvent } from '../sync/queue.js';
 import { twoWayStatusEvents } from '../sync/twoWayStatus.js';
+import { configStatusEvents } from '../configStatus.js';
 import { logger } from '../logger.js';
 import type { Config } from '../config.js';
 import type { StorageQuota } from '../proton/quota.js';
@@ -189,6 +190,7 @@ export function startDashboard(config: Config, dryRun = false): void {
     if (jobEventHandler) {
       jobEvents.off('job', jobEventHandler);
       twoWayStatusEvents.off('change', jobEventHandler);
+      configStatusEvents.off('change', jobEventHandler);
       jobEventHandler = null;
     }
   });
@@ -207,6 +209,7 @@ export function startDashboard(config: Config, dryRun = false): void {
   jobEvents.on('job', jobEventHandler);
   // Two-way errors are not jobs, but the dashboard re-reads them on the same refresh.
   twoWayStatusEvents.on('change', jobEventHandler);
+  configStatusEvents.on('change', jobEventHandler);
 }
 
 /**
@@ -246,6 +249,7 @@ export async function stopDashboard(): Promise<void> {
     if (jobEventHandler) {
       jobEvents.off('job', jobEventHandler);
       twoWayStatusEvents.off('change', jobEventHandler);
+      configStatusEvents.off('change', jobEventHandler);
       jobEventHandler = null;
     }
 

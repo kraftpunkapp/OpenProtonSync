@@ -664,18 +664,29 @@ async function downloadAtomic(
   }
 }
 
+async function readLocalFileState(
+  localPath: string
+): Promise<{ changeToken: string; sha1: string | null }> {
+  const fileStat = await stat(localPath);
+  return {
+    changeToken: `${fileStat.mtimeMs}:${fileStat.size}`,
+    sha1: await computeFileSha1(localPath),
+  };
+}
+
 async function storeDownloadedFileBaseline(
   syncDir: SyncDir,
   node: NodeData,
   localPath: string,
   remotePath: string,
-  dryRun: boolean
+  dryRun: boolean,
+  known?: { changeToken: string; sha1: string | null }
 ): Promise<void> {
   if (!dryRun) {
-    const fileStat = await stat(localPath);
-    const sha1 = await computeFileSha1(localPath);
+    // A state already read for the file on disk spares hashing it again on every pass.
+    const { changeToken, sha1 } = known ?? (await readLocalFileState(localPath));
     db.transaction((tx) => {
-      storeFileState(localPath, `${fileStat.mtimeMs}:${fileStat.size}`, sha1, false, tx);
+      storeFileState(localPath, changeToken, sha1, false, tx);
       setNodeMapping(localPath, remotePath, node.uid, node.parentUid ?? '', false, false, tx);
     });
   }
@@ -745,7 +756,10 @@ async function reconcileFile(
       : ((await computeFileSha1(localPath))?.toLowerCase() ?? null);
   const hashesMatch = Boolean(remoteSha1 && localSha1 === remoteSha1);
   if (hashesMatch) {
-    await storeDownloadedFileBaseline(syncDir, node, localPath, remotePath, dryRun);
+    await storeDownloadedFileBaseline(syncDir, node, localPath, remotePath, dryRun, {
+      changeToken: currentToken,
+      sha1: localSha1,
+    });
     return;
   }
 
@@ -770,10 +784,16 @@ async function reconcileFile(
     logger.warn(`[two-way beta] Conflict preserved: remote copy -> ${conflictPath}`);
     await downloadAtomic(client, node, conflictPath, syncDir, dryRun);
     if (!dryRun) {
+      // The remote copy is safe (conflict folder, and the Drive history): the local version
+      // is now uploaded over it. The job is stored, so it survives a restart; the stored
+      // states make the next passes see no change on either side, so nothing is copied again.
       const current = await stat(localPath);
-      db.transaction((tx) =>
-        storeFileState(localPath, `${current.mtimeMs}:${current.size}`, localSha1, false, tx)
-      );
+      const token = `${current.mtimeMs}:${current.size}`;
+      logger.info(`[two-way beta] Conflict: local version queued for upload: ${localPath}`);
+      db.transaction((tx) => {
+        storeFileState(localPath, token, localSha1, false, tx);
+        queueJob(syncDir, SyncEventType.UPDATE, localPath, token, tx);
+      });
     }
   }
 

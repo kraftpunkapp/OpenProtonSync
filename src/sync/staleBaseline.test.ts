@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bu
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 
-import { getConfig, resetConfigCache, type Config, type SyncDir } from '../config.js';
+import { CONFIG_FILE, getConfig, resetConfigCache, type Config, type SyncDir } from '../config.js';
 import { saveConfigRaw } from '../cli/config.js';
 import { app, applyConfig } from '../dashboard/app.js';
 import { db, schema } from '../db/index.js';
@@ -164,12 +164,19 @@ describe('mode flipped twice while the program is stopped', () => {
   });
 
   test('through the dashboard: nothing trashed, file restored', async () => {
-    const save = (syncDirs: SyncDir[]) =>
-      app.request('/api/config', {
+    // As the settings page does: each mapping carries the mode it replaces.
+    const save = (syncDirs: SyncDir[]) => {
+      const saved = (JSON.parse(readFileSync(CONFIG_FILE, 'utf-8')) as Config).sync_dirs;
+      const posted = syncDirs.map((dir) => ({
+        ...dir,
+        original_sync_mode: saved.find((entry) => entry.source_path === dir.source_path)?.sync_mode,
+      }));
+      return app.request('/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sync_dirs: syncDirs }),
+        body: JSON.stringify({ sync_dirs: posted }),
       });
+    };
     applyConfig(config);
     expect((await save([photosDir(), sharedDir('upload_add')])).status).toBe(200);
     rmSync(join(shared, 'f.txt'));

@@ -69,11 +69,11 @@ const DOCKER_AUTH_RETRY_DELAY_MS = 60_000;
 const QUOTA_STOP_TIMEOUT_MS = 2_000;
 
 /**
- * Authenticate using stored tokens with retry and exponential backoff.
+ * Authenticate using stored tokens with retry and exponential backoff (exported for tests).
  * Sends status updates to the dashboard via IPC.
  * @param sdkDebug - Enable debug logging for the Proton SDK
  */
-async function authenticateWithStatus(
+export async function authenticateWithStatus(
   sdkDebug = false,
   announceAttempt = true,
   onUserReader?: (readUser: UserReader) => void
@@ -101,9 +101,12 @@ async function authenticateWithStatus(
     sendStatusToDashboard({ auth: { status: 'authenticating' } });
 
     try {
-      const client = await createClientFromTokens(storedCreds, sdkDebug, onUserReader);
-      sendStatusToDashboard({ auth: { status: 'authenticated', username: storedCreds.username } });
-      logger.info(`Authenticated as ${storedCreds.username}.`);
+      // Read again on each attempt: a failed attempt may have stored refreshed tokens, and the
+      // refresh token it started from is then spent.
+      const creds = attempt === 0 ? storedCreds : ((await getStoredCredentials()) ?? storedCreds);
+      const client = await createClientFromTokens(creds, sdkDebug, onUserReader);
+      sendStatusToDashboard({ auth: { status: 'authenticated', username: creds.username } });
+      logger.info(`Authenticated as ${creds.username}.`);
       return client;
     } catch (error) {
       const err = error as Error;

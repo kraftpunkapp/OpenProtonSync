@@ -14,7 +14,9 @@ function savedDirs(): SyncDir[] {
 }
 
 /** Run the script served with the controls page against a minimal fake DOM. */
-async function saveFromBrowser(page: string): Promise<{ posted: SyncDir[]; list: string }> {
+async function saveFromBrowser(
+  page: string
+): Promise<{ posted: SyncDir[]; list: string; body: Record<string, unknown> }> {
   const script = /<script>(\s*let syncDirs = [\s\S]*?)<\/script>/.exec(page)![1];
   const elements = new Map<string, Record<string, unknown>>();
   const i18n = /<script>(\s*const I18N = [\s\S]*?)<\/script>/.exec(page)![1];
@@ -38,9 +40,11 @@ async function saveFromBrowser(page: string): Promise<{ posted: SyncDir[]; list:
     }),
   };
   let posted: SyncDir[] = [];
+  let sent: Record<string, unknown> = {};
   const fetch = async (url: string, init?: { body?: string }) => {
     if (url !== '/api/config') return { json: async () => ({ enabled: false }) };
     const body = JSON.parse(init!.body!) as Config;
+    sent = JSON.parse(init!.body!) as Record<string, unknown>;
     posted = body.sync_dirs;
     return { json: async () => ({ success: true, config: body }) };
   };
@@ -52,7 +56,7 @@ async function saveFromBrowser(page: string): Promise<{ posted: SyncDir[]; list:
   );
   const saveConfig = load(document, fetch, () => {}) as () => Promise<void>;
   await saveConfig();
-  return { posted, list: elements.get('sync-dirs-list')!.innerHTML as string };
+  return { posted, list: elements.get('sync-dirs-list')!.innerHTML as string, body: sent };
 }
 
 describe('add-only mappings in the dashboard', () => {
@@ -135,6 +139,11 @@ describe('add-only mappings in the dashboard', () => {
 
     expect(response.status).toBe(200);
     expect(savedDirs().map((dir) => dir.sync_mode)).toEqual(['upload_add']);
+    // Back to the mapping of the following tests.
+    useConfig({
+      ui_language: 'en',
+      sync_dirs: [{ source_path: sourcePath, remote_root: '/Backup', sync_mode: 'upload_add' }],
+    });
   });
 
   test('keeps add-only when the remote root changes and the mode is omitted', async () => {
@@ -215,5 +224,162 @@ describe('add-only mappings in the dashboard', () => {
 
     expect(html).toContain('lucide-arrow-up"');
     expect(html).not.toContain('lucide-arrow-right');
+  });
+});
+
+describe('dashboard writes from a stale state', () => {
+  let kept: string;
+  let added: string;
+  const json = { 'Content-Type': 'application/json' };
+
+  /** Disk: `kept` is add-only. Dashboard memory: still the older mirrored mapping. */
+  function staleDashboard(): string {
+    kept = makeTempDir();
+    added = makeTempDir();
+    applyConfig(
+      useConfig({
+        ui_language: 'en',
+        sync_dirs: [{ source_path: kept, remote_root: '/Photos', sync_mode: 'upload' }],
+      })
+    );
+    useConfig({
+      ui_language: 'en',
+      sync_dirs: [{ source_path: kept, remote_root: '/Photos', sync_mode: 'upload_add' }],
+    });
+    return readFileSync(CONFIG_FILE, 'utf-8');
+  }
+
+  beforeAll(() => resetDb());
+
+  test('adding a directory keeps the add-only mode saved on disk', async () => {
+    staleDashboard();
+
+    const response = await app.request('/api/add-directory', {
+      method: 'POST',
+      body: new URLSearchParams({ source_path: added, remote_root: '/Docs', sync_mode: 'upload' }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(savedDirs()).toEqual([
+      { source_path: kept, remote_root: '/Photos', sync_mode: 'upload_add' },
+      { source_path: added, remote_root: '/Docs', sync_mode: 'upload' },
+    ]);
+  });
+
+  test('changing the dashboard password keeps the add-only mode saved on disk', async () => {
+    staleDashboard();
+
+    const response = await app.request('/api/dashboard-auth', {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ enabled: true, username: 'admin', password: 'a long password' }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(savedDirs()).toEqual([
+      { source_path: kept, remote_root: '/Photos', sync_mode: 'upload_add' },
+    ]);
+  });
+
+  test('a page loaded before the mode changed cannot save its old mode', async () => {
+    const before = staleDashboard();
+    const page = await (await app.request('/controls')).text();
+
+    const { body } = await saveFromBrowser(page);
+    const response = await app.request('/api/config', {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify(body),
+    });
+
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as { error: string }).error).toContain('changed elsewhere');
+    expect(readFileSync(CONFIG_FILE, 'utf-8')).toBe(before);
+  });
+
+  test('a mode change without the mode it replaces is refused', async () => {
+    const before = staleDashboard();
+
+    const response = await app.request('/api/config', {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({
+        sync_dirs: [{ source_path: kept, remote_root: '/Photos', sync_mode: 'upload' }],
+      }),
+    });
+
+    expect(response.status).toBe(409);
+    expect(readFileSync(CONFIG_FILE, 'utf-8')).toBe(before);
+  });
+
+  test('a mode change from the saved mode is accepted', async () => {
+    staleDashboard();
+
+    const response = await app.request('/api/config', {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({
+        sync_dirs: [
+          {
+            source_path: kept,
+            remote_root: '/Photos',
+            sync_mode: 'upload',
+            original_sync_mode: 'upload_add',
+          },
+        ],
+        known_source_paths: [kept],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(savedDirs()).toEqual([
+      { source_path: kept, remote_root: '/Photos', sync_mode: 'upload' },
+    ]);
+    const saved = JSON.parse(readFileSync(CONFIG_FILE, 'utf-8')) as Record<string, unknown>;
+    expect(saved.known_source_paths).toBeUndefined();
+  });
+
+  test('an add-only mapping the page never knew about is not dropped', async () => {
+    const before = staleDashboard();
+
+    const response = await app.request('/api/config', {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ sync_dirs: [], known_source_paths: [] }),
+    });
+
+    expect(response.status).toBe(409);
+    expect(readFileSync(CONFIG_FILE, 'utf-8')).toBe(before);
+  });
+
+  test('an add-only mapping the page knew about can be removed', async () => {
+    staleDashboard();
+
+    const response = await app.request('/api/config', {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ sync_dirs: [], known_source_paths: [kept] }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(savedDirs()).toEqual([]);
+  });
+
+  test('the browser script sends the mode each mapping had when loaded', async () => {
+    staleDashboard();
+    applyConfig(useConfig({ ui_language: 'en', sync_dirs: savedDirs() }));
+    const page = await (await app.request('/controls')).text();
+
+    const { body } = await saveFromBrowser(page);
+
+    expect(body.sync_dirs).toEqual([
+      {
+        source_path: kept,
+        remote_root: '/Photos',
+        sync_mode: 'upload_add',
+        original_sync_mode: 'upload_add',
+      },
+    ]);
+    expect(body.known_source_paths).toEqual([kept]);
   });
 });

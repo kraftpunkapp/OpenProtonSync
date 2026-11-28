@@ -88,6 +88,7 @@ export const en = {
   'job.uploaded': 'Uploaded',
   'job.uploading': 'Uploading',
   // Mappings
+  'config.reloadRefused': 'Configuration change refused, previous settings kept: {message}',
   'twoWay.error': 'Two-way sync error — {sourcePath}: {message}',
   'mapping.localPath': 'Local Path',
   'mapping.localPathPlaceholder': '/path/to/local/directory',
@@ -211,6 +212,8 @@ export const en = {
   'error.localPathOverlaps': 'Local path overlaps an existing mapping: {path} overlaps {other}',
   'error.invalidSyncMode': 'Invalid sync mode: {mode}',
   'error.invalidExclusion': 'Invalid exclusion "{glob}": {message}',
+  'error.staleSettings':
+    'The settings changed elsewhere since this page was loaded. Reload the page and try again.',
   'error.syncDirsArray': 'sync_dirs must be an array',
   'error.concurrency': 'sync_concurrency must be a positive number',
   'error.excludePatternsArray': 'exclude_patterns must be an array',

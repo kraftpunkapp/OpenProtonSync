@@ -1,5 +1,13 @@
 <script>
   let syncDirs = {{SYNC_DIRS_JSON}};
+  // The mode each mapping had when this page received it: the server refuses a save made
+  // from an outdated view (another page, or the CLI, changed the mode since).
+  function rememberOriginalModes() {
+    syncDirs.forEach((dir) => {
+      dir.original_sync_mode = dir.sync_mode || 'upload';
+    });
+  }
+  rememberOriginalModes();
   let savedExcludePatterns = {{EXCLUDE_PATTERNS_JSON}};
   let savedSyncDirPaths = new Set(syncDirs.map((dir) => dir.source_path));
   let originalConfig = { sync_concurrency: {{SYNC_CONCURRENCY}}, sync_dirs: syncDirs };
@@ -337,7 +345,10 @@
         source_path: d.source_path.trim(),
         remote_root: d.remote_root?.trim() || '',
         sync_mode: d.sync_mode || 'upload',
+        original_sync_mode: d.original_sync_mode,
       })),
+      // Mappings this page displayed: only those may be removed by this save.
+      known_source_paths: [...savedSyncDirPaths],
       exclude_patterns: [
         ...savedExcludePatterns.filter(
           (entry) => entry.path === '/' || !savedSyncDirPaths.has(entry.path)
@@ -367,6 +378,7 @@
           exclude_globs:
             savedExcludePatterns.find((entry) => entry.path === dir.source_path)?.globs || [],
         }));
+        rememberOriginalModes();
         renderSyncDirs();
 
         showToast(t('toast.configUpdated'), 'success');
@@ -387,6 +399,7 @@
   // Listen for dir-added event from HTMX to sync JS state
   document.body.addEventListener('dir-added', function (e) {
     syncDirs = e.detail.dirs;
+    rememberOriginalModes();
     savedSyncDirPaths = new Set(syncDirs.map((dir) => dir.source_path));
     savedExcludePatterns = [
       ...savedExcludePatterns.filter(
