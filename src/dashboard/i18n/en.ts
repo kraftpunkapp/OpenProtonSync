@@ -88,6 +88,7 @@ export const en = {
   'job.uploaded': 'Uploaded',
   'job.uploading': 'Uploading',
   // Mappings
+  'config.reloadRefused': 'Configuration change refused, previous settings kept: {message}',
   'twoWay.error': 'Two-way sync error — {sourcePath}: {message}',
   'mapping.localPath': 'Local Path',
   'mapping.localPathPlaceholder': '/path/to/local/directory',

@@ -90,6 +90,8 @@ export const fr: Record<keyof typeof en, string> = {
   'job.uploaded': 'Envoyé',
   'job.uploading': 'Envoi en cours',
   // Mappings
+  'config.reloadRefused':
+    'Modification de la configuration refusée, réglages précédents conservés : {message}',
   'twoWay.error': 'Erreur de synchronisation double sens — {sourcePath} : {message}',
   'mapping.localPath': 'Chemin local',
   'mapping.localPathPlaceholder': '/chemin/vers/le/dossier/local',

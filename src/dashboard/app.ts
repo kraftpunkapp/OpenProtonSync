@@ -25,6 +25,7 @@ import {
   retryAllNow,
 } from '../sync/queue.js';
 import { listTwoWayErrors, type TwoWayError } from '../sync/twoWayStatus.js';
+import { getConfigReloadError } from '../configStatus.js';
 import { FLAGS, ONBOARDING_STATE, setFlag, clearFlag, hasFlag, getFlagData } from '../flags.js';
 import { sendSignal } from '../signals.js';
 import { logger, enableIpcLogging } from '../logger.js';
@@ -79,6 +80,7 @@ import { NoSyncDirsModal } from './views/fragments/NoSyncDirsModal.js';
 import { StartOnLoginSection } from './views/fragments/StartOnLoginSection.js';
 import { WelcomeModal } from './views/fragments/WelcomeModal.js';
 import { TwoWayErrors } from './views/fragments/TwoWayErrors.js';
+import { ConfigReloadError } from './views/fragments/ConfigReloadError.js';
 import { StorageBar } from './views/fragments/StorageBar.js';
 import { icon } from './views/fragments/Icon.js';
 import { createOrderedWriter } from './sse-writer.js';
@@ -146,6 +148,8 @@ export type DashboardSnapshot = {
   dryRun: boolean;
   config: Config | null;
   twoWayErrors: TwoWayError[];
+  /** Why the last configuration reload was refused, until one is accepted again. */
+  configReloadError: string | null;
   quota: StorageQuota | null;
 };
 
@@ -162,6 +166,7 @@ export function snapshot(): DashboardSnapshot {
     dryRun: isDryRun,
     config: currentConfig,
     twoWayErrors: listTwoWayErrors(),
+    configReloadError: getConfigReloadError(),
     quota: currentQuota,
   };
 }
@@ -637,6 +642,11 @@ function renderSyncDirsHtml(
     .join('');
 }
 
+/** Render the refusal of the last configuration reload, if any. */
+function renderConfigReloadError(message: string | null): string {
+  return ConfigReloadError({ message })?.toString() ?? '';
+}
+
 /** Render two-way errors, ignoring mappings that are no longer configured as two-way. */
 function renderTwoWayErrors(errors: TwoWayError[], config: Config | null): string {
   const twoWayPaths = new Set(
@@ -726,7 +736,10 @@ export function renderFragment(key: FragmentKey, s: DashboardSnapshot): string {
     case FRAG.welcomeModal:
       return renderWelcomeModal();
     case FRAG.twoWayErrors:
-      return renderTwoWayErrors(s.twoWayErrors, s.config);
+      // The alerts at the top of the home page: a refused configuration, then two-way errors.
+      return (
+        renderConfigReloadError(s.configReloadError) + renderTwoWayErrors(s.twoWayErrors, s.config)
+      );
     case FRAG.storageBar:
       return StorageBar({ quota: s.quota })!.toString();
     default:
