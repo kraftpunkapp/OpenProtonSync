@@ -770,10 +770,16 @@ async function reconcileFile(
     logger.warn(`[two-way beta] Conflict preserved: remote copy -> ${conflictPath}`);
     await downloadAtomic(client, node, conflictPath, syncDir, dryRun);
     if (!dryRun) {
+      // The remote copy is safe (conflict folder, and the Drive history): the local version
+      // is now uploaded over it. The job is stored, so it survives a restart; the stored
+      // states make the next passes see no change on either side, so nothing is copied again.
       const current = await stat(localPath);
-      db.transaction((tx) =>
-        storeFileState(localPath, `${current.mtimeMs}:${current.size}`, localSha1, false, tx)
-      );
+      const token = `${current.mtimeMs}:${current.size}`;
+      logger.info(`[two-way beta] Conflict: local version queued for upload: ${localPath}`);
+      db.transaction((tx) => {
+        storeFileState(localPath, token, localSha1, false, tx);
+        queueJob(syncDir, SyncEventType.UPDATE, localPath, token, tx);
+      });
     }
   }
 
