@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { isPathExcluded, validateGlob } from './exclusions.js';
+import { isMacMetadataPath, isPathExcluded, validateGlob } from './exclusions.js';
 
 describe('exclusions', () => {
   const patterns = [{ path: '/', globs: ['node_modules', '.npm', '__pycache__'] }];
@@ -65,5 +65,31 @@ describe('exclusions', () => {
       true
     );
     expect(isPathExcluded('/data/robin/.Trashes/file.txt', '/data/robin', [])).toBe(true);
+  });
+
+  test('always excludes macOS metadata even with an empty config', () => {
+    for (const path of [
+      '.DS_Store',
+      'a/b/.DS_Store',
+      'a/.ds_store',
+      'a/._photo.jpg',
+      '._notes',
+      '.Spotlight-V100/Store-V2/x',
+      '.fseventsd/0000001',
+      'a/.TemporaryItems/folders.501/x',
+    ]) {
+      expect(isPathExcluded(`/data/robin/${path}`, '/data/robin', [])).toBe(true);
+    }
+    for (const path of ['notes._txt', 'my.DS_Store.txt', '.DS_Store_old']) {
+      expect(isPathExcluded(`/data/robin/${path}`, '/data/robin', [])).toBe(false);
+    }
+  });
+
+  test('tells built-in macOS metadata from user exclusions', () => {
+    expect(isMacMetadataPath('/data/robin/a/.DS_Store', '/data/robin')).toBe(true);
+    expect(isMacMetadataPath('/data/robin/.Spotlight-V100/x', '/data/robin')).toBe(true);
+    expect(isMacMetadataPath('/data/robin/a/._x', '/data/robin')).toBe(true);
+    expect(isMacMetadataPath('/data/robin/a/x.log', '/data/robin')).toBe(false);
+    expect(isMacMetadataPath('/data/robin/.Trashes/x', '/data/robin')).toBe(false);
   });
 });

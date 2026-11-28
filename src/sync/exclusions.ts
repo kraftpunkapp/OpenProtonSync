@@ -19,6 +19,45 @@ export const ALWAYS_EXCLUDED_DIRECTORY_NAMES = [
 
 const ALWAYS_EXCLUDED_DIRECTORIES: ReadonlySet<string> = new Set(ALWAYS_EXCLUDED_DIRECTORY_NAMES);
 
+/**
+ * Metadata that macOS writes next to user files (Finder view settings, Spotlight index,
+ * file system event log, temporary items), never synced in either direction.
+ */
+export const MAC_METADATA_NAMES = [
+  '.DS_Store',
+  '.Spotlight-V100',
+  '.fseventsd',
+  '.TemporaryItems',
+] as const;
+
+/**
+ * AppleDouble files (`._name`) hold the extended attributes of `name` on volumes that cannot
+ * store them. By that convention every name starting with `._` is metadata, never synced.
+ */
+export const APPLE_DOUBLE_PREFIX = '._';
+
+const MAC_METADATA: ReadonlySet<string> = new Set(
+  MAC_METADATA_NAMES.map((name) => name.toLowerCase())
+);
+
+/** True for a single name (not a path) that macOS metadata uses. */
+export function isMacMetadataName(name: string): boolean {
+  return name.startsWith(APPLE_DOUBLE_PREFIX) || MAC_METADATA.has(name.toLowerCase());
+}
+
+function relativeSegments(absolutePath: string, syncDirPath: string): string[] {
+  const relativePath = relative(syncDirPath, absolutePath);
+  return relativePath ? relativePath.split('\\').join('/').split('/') : [];
+}
+
+/**
+ * True when a path is macOS metadata, or inside it. Unlike user exclusions, such metadata
+ * never protects a folder from a delete: it goes along with the folder.
+ */
+export function isMacMetadataPath(absolutePath: string, syncDirPath: string): boolean {
+  return relativeSegments(absolutePath, syncDirPath).some(isMacMetadataName);
+}
+
 // ============================================================================
 // Glob to Regex Conversion
 // ============================================================================
@@ -137,7 +176,10 @@ export function isPathExcluded(
   if (
     normalizedRelativePath
       .split('/')
-      .some((segment) => ALWAYS_EXCLUDED_DIRECTORIES.has(segment.toLowerCase()))
+      .some(
+        (segment) =>
+          ALWAYS_EXCLUDED_DIRECTORIES.has(segment.toLowerCase()) || isMacMetadataName(segment)
+      )
   ) {
     return true;
   }

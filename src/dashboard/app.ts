@@ -36,7 +36,12 @@ import { ProtonAuth, initCrypto } from '../auth.js';
 import { storeCredentials } from '../keychain.js';
 import type { ApiError } from '../proton/types.js';
 import { findOverlappingSyncDir, normalizeLocalRoot, normalizeRemoteRoot } from '../sync/paths.js';
-import { ALWAYS_EXCLUDED_DIRECTORY_NAMES, validateGlob } from '../sync/exclusions.js';
+import {
+  ALWAYS_EXCLUDED_DIRECTORY_NAMES,
+  APPLE_DOUBLE_PREFIX,
+  MAC_METADATA_NAMES,
+  validateGlob,
+} from '../sync/exclusions.js';
 import { purgeStaleTwoWayBaselines } from '../sync/staleBaseline.js';
 import { findRemoteRootConflict, isSyncMode } from '../sync/syncMode.js';
 import {
@@ -1048,6 +1053,8 @@ app.get('/controls', async (c) => {
       escapeHtml(
         [
           ...ALWAYS_EXCLUDED_DIRECTORY_NAMES,
+          ...MAC_METADATA_NAMES,
+          `${APPLE_DOUBLE_PREFIX}*`,
           '.proton-sync-conflicts',
           '.proton-sync-recovery',
           '.proton-sync-tmp',
