@@ -166,22 +166,42 @@ The optional browser sign-in described below is disabled by default. It is inten
 authenticating an already-running Docker service; CLI authentication remains the simplest and most
 secure option.
 
-## Upload-only or two-way beta
+## Upload-only, add-only or two-way beta
 
 Every mapping has its own direction:
 
 - **Local → Drive** is the default. Local additions, changes, moves, and deletes are sent to Drive.
+- **Local → Drive (add only)** (`upload_add`) sends additions and changes but never deletes
+  anything on Drive: a file deleted locally stays on Drive, and a local rename adds the new name
+  next to the old one.
 - **Two-way (beta)** also downloads changes made in Proton Drive.
 
 Enable two-way in **Settings → Backup configuration → Direction**. Existing configurations without
 a direction remain upload-only after upgrading.
 
-For a new native or Docker CLI mapping, add `--two-way`:
+For a new native or Docker CLI mapping, add `--two-way` (or `--add-only`):
 
 ```bash
 sudo docker exec openprotonsync openprotonsync config sync-dir \
   --add /data/files --remote /Backups --two-way
 ```
+
+### Add-only and reused names
+
+In an add-only mapping, an edit of a file already sent creates a new revision of it on Drive (older
+revisions stay in the Drive history). A **new** local file whose name is already used on Drive by a
+different file (for example `IMG_0001.JPG` deleted locally, kept on Drive, then a new photo with the
+same name, or a first sync towards a Drive folder that already holds files) never replaces it:
+
+- the existing Drive file is first renamed to `<name> (kept YYYY-MM-DD HHMMSS).<ext>` (local time,
+  with ` 2`, ` 3`… added if that name is taken), then the new file is uploaded under the original
+  name;
+- if the rename fails, nothing is uploaded and the job is retried later;
+- a file with the same content as the Drive file is not sent again and nothing is renamed.
+
+A file is "new" when OpenProtonSync has no stored state for its path, whatever the kind of event
+that reported it. A file replaced under the same name while the program was stopped cannot be told
+from an edit: it becomes a new revision, and the previous one stays in the Drive history.
 
 The first two-way scan is deliberately conservative:
 
@@ -192,14 +212,38 @@ The first two-way scan is deliberately conservative:
 - A remote delete moves the local version to `.proton-sync-recovery/<timestamp>/...`.
 - Safety and temporary folders are never uploaded.
 
-After inspecting a conflict, keep the desired file at its normal path and edit or replace it once;
-that intentional local change is then uploaded.
+After a conflict, the local version stays at its normal path and is uploaded as a new revision of
+the Drive file; the remote version remains in `.proton-sync-conflicts` and in the Drive history.
+Keep whichever version you want at the normal path: a later edit is uploaded as usual.
+
+Two-way limits to know:
+
+- Each pass lists the whole remote tree and checks every local file of the mapping. Unchanged files
+  are not hashed again, but very large trees (tens of thousands of entries) make passes slow and
+  API-heavy; prefer several smaller two-way mappings, or upload-only for large archives.
+- A local rename that only changes letter case (`photo.jpg` → `Photo.jpg`) is reverted to the
+  Drive spelling on a case-insensitive volume; rename on Drive instead.
+- Drive names that the local volume cannot hold apart (differing only by case or Unicode
+  normalization) are not synced at all and are reported on the dashboard: rename one of them on
+  Drive.
+- Two-way deletes always move Drive items to the trash, whatever `remote_delete_behavior` says.
 
 Two-way sync is OpenProtonSync's own beta implementation, built on the official SDK's download
 and Drive-event APIs. Upgrading the SDK does not make this sync engine production-stable. Proton
 still describes the SDK as not ready for third-party production use; its separate high-level
 Sync module is listed as coming soon. See the [SDK upgrade notes](docs/sdk-0.21-upgrade.md) for
 upstream changes, compatibility details and validation limits.
+
+## Dashboard language
+
+The web dashboard is available in English and French (**Settings → Language**, saved as
+`ui_language`: `"en"` or `"fr"`; French when unset, English for an unknown value). The command line
+and the logs stay in English, and so do some messages of the sync engine shown on the dashboard.
+
+If the configuration file is edited by hand into an invalid state (for example overlapping Drive
+folders), the running program keeps its previous configuration and shows the reason at the top of
+the dashboard until a valid configuration is saved. A settings page left open while the mappings
+changed elsewhere refuses to save; reload it and try again.
 
 ## Upgrade without losing configuration
 
