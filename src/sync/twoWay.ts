@@ -664,18 +664,29 @@ async function downloadAtomic(
   }
 }
 
+async function readLocalFileState(
+  localPath: string
+): Promise<{ changeToken: string; sha1: string | null }> {
+  const fileStat = await stat(localPath);
+  return {
+    changeToken: `${fileStat.mtimeMs}:${fileStat.size}`,
+    sha1: await computeFileSha1(localPath),
+  };
+}
+
 async function storeDownloadedFileBaseline(
   syncDir: SyncDir,
   node: NodeData,
   localPath: string,
   remotePath: string,
-  dryRun: boolean
+  dryRun: boolean,
+  known?: { changeToken: string; sha1: string | null }
 ): Promise<void> {
   if (!dryRun) {
-    const fileStat = await stat(localPath);
-    const sha1 = await computeFileSha1(localPath);
+    // A state already read for the file on disk spares hashing it again on every pass.
+    const { changeToken, sha1 } = known ?? (await readLocalFileState(localPath));
     db.transaction((tx) => {
-      storeFileState(localPath, `${fileStat.mtimeMs}:${fileStat.size}`, sha1, false, tx);
+      storeFileState(localPath, changeToken, sha1, false, tx);
       setNodeMapping(localPath, remotePath, node.uid, node.parentUid ?? '', false, false, tx);
     });
   }
@@ -745,7 +756,10 @@ async function reconcileFile(
       : ((await computeFileSha1(localPath))?.toLowerCase() ?? null);
   const hashesMatch = Boolean(remoteSha1 && localSha1 === remoteSha1);
   if (hashesMatch) {
-    await storeDownloadedFileBaseline(syncDir, node, localPath, remotePath, dryRun);
+    await storeDownloadedFileBaseline(syncDir, node, localPath, remotePath, dryRun, {
+      changeToken: currentToken,
+      sha1: localSha1,
+    });
     return;
   }
 

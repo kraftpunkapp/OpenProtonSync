@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join, relative } from 'path';
 
@@ -8,6 +8,7 @@ import type { Config } from '../config.js';
 import { FakeDriveClient } from '../test/fakeDrive.js';
 import { makeTempDir, resetDb, useConfig } from '../test/harness.js';
 import { runOneShotSync } from './engine.js';
+import * as fileStateModule from './fileState.js';
 import { drainQueue } from './processor.js';
 import { startTwoWaySync } from './twoWay.js';
 
@@ -112,5 +113,22 @@ describe('two-way conflicts', () => {
 
     expect(drive.readFile('/R/f.txt')).toBe('local edit');
     expect(conflictCopies()).toEqual(['f.txt: remote edit']);
+  });
+});
+
+describe('two-way passes over unchanged files', () => {
+  test('reuse the stored SHA1 instead of hashing the file again', async () => {
+    drive.putFile('/R/f.txt', 'content');
+    await sync();
+    const hash = spyOn(fileStateModule, 'computeFileSha1');
+    try {
+      const handle = await startTwoWaySync(drive, config, false, { subscribe: false });
+      await handle.stop();
+
+      expect(hash.mock.calls.map(([path]) => path)).not.toContain(local('f.txt'));
+    } finally {
+      hash.mockRestore();
+    }
+    expect(read('f.txt')).toBe('content');
   });
 });
