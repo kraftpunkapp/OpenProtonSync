@@ -7,6 +7,7 @@ import {
   getConfig,
   onConfigChange,
   watchConfig,
+  type Config,
   type UiLanguage,
 } from '../../config.js';
 import { SyncEventType } from '../../db/schema.js';
@@ -261,6 +262,30 @@ describe('language setting', () => {
 
     expect((await postLanguage('en')).status).toBe(500);
     expect(readFileSync(CONFIG_FILE, 'utf-8')).toBe('{ broken');
+  });
+
+  test('saving the settings ignores a posted ui_language', async () => {
+    useLanguage('fr');
+    writeRaw({ ui_language: 'fr', sync_dirs: [] });
+
+    const response = await app.request('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sync_dirs: [], ui_language: 'de' }),
+    });
+
+    expect(response.status).toBe(200);
+    expect((JSON.parse(readFileSync(CONFIG_FILE, 'utf-8')) as Config).ui_language).toBe('fr');
+    expect(await page('/controls')).toContain('<html lang="fr"');
+  });
+
+  test('an unknown language set at runtime falls back to English', () => {
+    try {
+      setUiLanguage('de' as UiLanguage);
+      expect(t('error.unknownLanguage')).toBe(en['error.unknownLanguage']);
+    } finally {
+      setUiLanguage('en');
+    }
   });
 
   test('an unknown value falls back to English without failing the load', () => {

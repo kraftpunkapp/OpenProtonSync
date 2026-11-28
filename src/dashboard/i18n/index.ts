@@ -5,7 +5,7 @@
  * `t` returns plain text: JSX escapes it, string templates must escape it themselves.
  */
 
-import { DEFAULT_UI_LANGUAGE, type UiLanguage } from '../../config.js';
+import { DEFAULT_UI_LANGUAGE, isUiLanguage, type UiLanguage } from '../../config.js';
 import { en } from './en.js';
 import { fr } from './fr.js';
 
@@ -18,8 +18,10 @@ const LOCALES: Record<UiLanguage, string> = { en: 'en-US', fr: 'fr-FR' };
 
 let language: UiLanguage = DEFAULT_UI_LANGUAGE;
 
+/** Unset: the default language. Unknown (an unchecked value): English, as the config load does. */
 export function setUiLanguage(next: UiLanguage | undefined): void {
-  language = next ?? DEFAULT_UI_LANGUAGE;
+  if (next === undefined) language = DEFAULT_UI_LANGUAGE;
+  else language = isUiLanguage(next) ? next : 'en';
 }
 
 export function getUiLanguage(): UiLanguage {
