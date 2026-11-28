@@ -2,169 +2,83 @@
   <img src="readme_assets/openprotonsync-header.png" alt="OpenProtonSync — Reliable Proton Drive backup and sync" width="100%">
 </p>
 
-# OpenProtonSync
+# OpenProtonSync — personal fork
 
-[![Support on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/robje007)
+**English** · [Français](#français)
 
-**OpenProtonSync** is a substantially enhanced fork of
-[proton-drive-sync](https://github.com/DamianB-BitFlipper/proton-drive-sync), built for local
-computers, home servers, NAS systems, and Docker. It adds bug fixes, a richer web dashboard,
-safer backup controls, and an opt-in **two-way sync beta**.
+A fork of [OpenProtonSync](https://github.com/Robje007/OpenProtonSync) that fixes two-way sync, adds an
+**add-only** mode, and brings a French dashboard and a storage bar. It syncs local folders to Proton Drive.
 
-> OpenProtonSync is an independent GPL-3.0 fork. Credit for the original project goes to the
-> [proton-drive-sync contributors](https://github.com/DamianB-BitFlipper/proton-drive-sync/graphs/contributors).
-> It is not affiliated with or endorsed by Proton AG. Please report OpenProtonSync issues in
-> [this repository](https://github.com/Robje007/OpenProtonSync/issues), not to the upstream project.
+> **Status: under trial.** Automated tests use a fake Drive; a real-account trial on throwaway folders is in
+> progress. Do not trust it with your only copy of anything. It has been developed and tried on macOS only;
+> Docker, Linux and Windows are untested in this fork. Not affiliated with or endorsed by Proton AG, which
+> describes its SDK as not ready for third-party production use.
 
-If OpenProtonSync is useful to you, you can [support its development on Ko-fi](https://ko-fi.com/robje007).
+## Thank you
 
-The application, CLI, packages, container image, services, and configuration paths all use the
-OpenProtonSync name.
+This fork stands entirely on two projects:
 
-## OpenProtonSync compared with proton-drive-sync
+- **[proton-drive-sync](https://github.com/DamianB-BitFlipper/proton-drive-sync)** by
+  [Damian Barabonkov](https://github.com/DamianB-BitFlipper) and
+  [its contributors](https://github.com/DamianB-BitFlipper/proton-drive-sync/graphs/contributors): the original
+  Proton Drive synchronization foundation.
+- **[OpenProtonSync](https://github.com/Robje007/OpenProtonSync)** by [Robje007](https://github.com/Robje007)
+  and its contributors: the dashboard, the safety features, the two-way beta and the current SDK integration
+  this fork starts from (v1.2.0). If it is useful to you, you can
+  [support its author on Ko-fi](https://ko-fi.com/robje007).
 
-OpenProtonSync keeps the original project's Proton Drive synchronization foundation, but is
-developed and released independently. The table below summarizes the user-facing differences in
-this fork; it is not intended as criticism of, or a compatibility promise for, future upstream
-versions.
+Thank you both for sharing your work under GPL-3.0. Please report problems with this fork
+[here](https://github.com/kraftpunkapp/OpenProtonSync), not to either upstream project.
 
-| Area                           | proton-drive-sync                                                      | OpenProtonSync                                                                                                     |
-| ------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Project and support            | Original upstream project                                              | Independent fork with its own releases and [issue tracker](https://github.com/Robje007/OpenProtonSync/issues)      |
-| Product identity               | `proton-drive-sync` CLI, packages, container, and data paths           | `openprotonsync` CLI, packages, container, and data paths                                                          |
-| Synchronization                | Provides the original local-to-Proton Drive synchronization foundation | Adds upload-only backup or an opt-in two-way sync beta per mapping                                                 |
-| Mapping exclusions             | Original mapping configuration                                         | Adds per-mapping folder and file exclusions in both the dashboard and interactive CLI                              |
-| Web interface security         | Local dashboard                                                        | Adds optional username/password protection for dashboard pages, assets, event streams, and API endpoints           |
-| Conflict and recovery handling | Original queue and synchronization behavior                            | Adds atomic downloads, conflict copies in `.proton-sync-conflicts`, and recovery copies in `.proton-sync-recovery` |
-| Reliability                    | Upstream implementation                                                | Includes additional authentication, queue recovery, Windows path matching, and reconciliation fixes                |
-| Upgrade path                   | Uses the original configuration, state, and credential locations       | Uses separate OpenProtonSync locations and automatically migrates legacy native-installation data on first launch  |
-| Docker image                   | Upstream image and `proton-drive-sync` service naming                  | `ghcr.io/robje007/openprotonsync` with OpenProtonSync service, container, volume, and internal path naming         |
+## What this fork changes (compared with OpenProtonSync v1.2.0)
 
-Because these are separate projects, commands, images, packages, documentation, and bug reports
-should use the repository that matches the installed application. See the migration notes below
-before replacing an existing Docker deployment.
+**Add-only mode (`upload_add`)**, for photos and archives
 
-## Features
+- New and modified files are sent; nothing is ever deleted on Drive, even with queued deletions or a mode change.
+- A new file reusing the name of a different Drive file does not overwrite it: the old one is renamed
+  `name (kept date time).ext` first.
+- A Drive folder used by an add-only mapping cannot overlap one used by a mapping that can delete.
 
-- Upload-only backup or two-way beta, selectable per folder mapping.
-- Remote event monitoring with a periodic reconciliation safety net.
-- Atomic downloads: a partial download never replaces the destination file.
-- Simultaneous edits keep both versions in `.proton-sync-conflicts`.
-- Remote deletes move the local copy to `.proton-sync-recovery`.
-- Dashboard for mappings, queues, logs, pause/resume, and optional username/password protection.
-- Per-mapping folder and file exclusions, editable from both the dashboard and interactive CLI.
-- User-controlled exclusion patterns for large generated directories such as `node_modules`.
-- Docker images for AMD64 and ARM64, plus native CLI support.
-- Official `@protontech/drive-sdk` 0.21.1 integration.
+**Two-way sync repairs**
 
-## Docker quick start
+- The SDK is given the event-id provider it requires, so live Drive events work.
+- A failure no longer stops other mappings or the periodic check, and is shown on the dashboard.
+- A local deletion is told apart from a file never seen: deletions are no longer undone, and a modified version
+  wins over a deletion.
+- A local version whose upload is still pending is never overwritten by a download.
+- Deletions always go to the Proton trash.
+- Care for macOS specifics: letter-case and accent variants, broken symlinks, unmounted folders.
+- Live events are also received when the Drive folder did not exist at first start.
 
-Generate a key for encrypting the stored Proton session:
+**Dashboard and everyday use**
 
-```bash
-openssl rand -base64 32
-```
+- English and French, chosen in Settings.
+- A Proton Drive storage bar (used / free).
+- Built-in exclusion of macOS system files such as `.DS_Store`.
+- A rejected configuration is reported on the dashboard; a stale settings page cannot silently turn add-only into
+  mirroring.
+- A refreshed Proton session is saved at startup, avoiding forced sign-ins.
 
-Paste that key directly into this Compose configuration—no separate `.env` file is required:
+**Not included:** there is no protection against mass deletion. In upload-only and two-way mappings, emptying a
+synced folder empties it on Drive too (to the trash by default).
 
-```yaml
-name: openprotonsync
+## Install (macOS, from source)
 
-services:
-  openprotonsync:
-    image: ghcr.io/robje007/openprotonsync:latest
-    pull_policy: always
-    container_name: openprotonsync
-    restart: unless-stopped
-
-    environment:
-      KEYRING_PASSWORD: 'PASTE_YOUR_GENERATED_KEY_HERE'
-      TZ: 'UTC'
-      DOCKER: '1'
-
-    ports:
-      - '4242:4242'
-
-    volumes:
-      - openprotonsync-config:/config/openprotonsync
-      - openprotonsync-state:/state/openprotonsync
-      - /path/on/your/host:/data/files
-
-    stop_grace_period: 30s
-
-volumes:
-  openprotonsync-config:
-  openprotonsync-state:
-```
-
-When upgrading from the original package name, migrate the contents of the old config and state
-volumes to `openprotonsync-config` and `openprotonsync-state` before removing the old container.
-Keep the same `KEYRING_PASSWORD`, otherwise stored Proton credentials cannot be decrypted.
-
-Native installations automatically copy legacy configuration, state, and desktop keychain
-credentials into the new OpenProtonSync locations on first launch.
-
-Keep `KEYRING_PASSWORD` unchanged after authentication. Anyone who can read the Compose YAML can
-read this key, so restrict access to the configuration and never commit it.
-
-Start the container:
+No packaged release or Docker image is published by this fork.
 
 ```bash
-sudo docker compose up -d
-sudo docker exec -it openprotonsync openprotonsync auth
-sudo docker logs --tail 100 -f openprotonsync
-```
-
-The service notices saved authentication automatically; a restart after `auth` is not required.
-Open `http://localhost:4242` (or use the server's hostname/IP) and add a mapping such as:
-
-```text
-/data/files → /Backups
-```
-
-Use the path **inside the container**. With `/path/on/your/host:/data/files`, the dashboard must use
-`/data/files`, not the host path.
-
-## Sign in to Proton
-
-Authentication is performed in the CLI, not on the normal dashboard page. For Docker, run:
-
-```bash
-sudo docker exec -it openprotonsync openprotonsync auth
-```
-
-For a native installation, run:
-
-```bash
+brew tap oven-sh/bun && brew install oven-sh/bun/bun
+git clone https://github.com/kraftpunkapp/OpenProtonSync.git
+cd OpenProtonSync
+make install
+make build
+cp dist/openprotonsync ~/.local/bin/openprotonsync   # any folder on your PATH
 openprotonsync auth
+openprotonsync config sync-dir --add ~/Photos --remote /Backups/Photos --add-only
+openprotonsync start
 ```
 
-The command asks for your Proton username or email address and account password. Depending on your
-account settings, it may then ask for:
-
-- A six-digit two-factor authentication code from your authenticator app. Security keys are not
-  currently supported by this client.
-- Your mailbox password when your Proton account uses two-password mode.
-
-Successful authentication ends with `Credentials saved securely.` The saved session is reused and
-refreshed automatically, so you do not need to enter your password every time the sync service
-starts. In Docker, the already-running service detects the new session automatically; no container
-restart is required.
-
-To replace an existing session, run the same `auth` command and confirm that you want to
-re-authenticate. To sign out and remove the stored session, run:
-
-```bash
-# Docker
-sudo docker exec -it openprotonsync openprotonsync auth --logout
-
-# Native installation
-openprotonsync auth --logout
-```
-
-The optional browser sign-in described below is disabled by default. It is intended for remotely
-authenticating an already-running Docker service; CLI authentication remains the simplest and most
-secure option.
+Open `http://localhost:4242` for the dashboard.
 
 ## Upload-only, add-only or two-way beta
 
@@ -176,14 +90,12 @@ Every mapping has its own direction:
   next to the old one.
 - **Two-way (beta)** also downloads changes made in Proton Drive.
 
-Enable two-way in **Settings → Backup configuration → Direction**. Existing configurations without
-a direction remain upload-only after upgrading.
+Enable two-way in **Settings → Backup configuration → Direction**. A mapping without a direction is upload-only.
 
-For a new native or Docker CLI mapping, add `--two-way` (or `--add-only`):
+From the command line, add `--two-way` (or `--add-only`):
 
 ```bash
-sudo docker exec openprotonsync openprotonsync config sync-dir \
-  --add /data/files --remote /Backups --two-way
+openprotonsync config sync-dir --add ~/Documents --remote /Backups/Documents --two-way
 ```
 
 ### Add-only and reused names
@@ -247,89 +159,6 @@ folders), the running program keeps its previous configuration and shows the rea
 the dashboard until a valid configuration is saved. A settings page left open while the mappings
 changed elsewhere refuses to save; reload it and try again.
 
-## Upgrade without losing configuration
-
-The named `config` and `state` volumes contain authentication, mappings, and sync history. A normal
-image upgrade preserves them:
-
-```bash
-sudo docker compose pull
-sudo docker compose up -d
-sudo docker logs --tail 100 -f openprotonsync
-```
-
-Do **not** run `sudo docker compose down -v`; `-v` deletes the named volumes. Also keep the existing
-`KEYRING_PASSWORD`, config volume name, and state volume name unchanged.
-
-To confirm the running image:
-
-```bash
-sudo docker inspect openprotonsync --format '{{.Config.Image}}'
-sudo docker exec openprotonsync openprotonsync --version
-```
-
-## Useful Docker commands
-
-```bash
-# Show mappings
-sudo docker exec openprotonsync openprotonsync config sync-dir --list
-
-# Show exclusions
-sudo docker exec openprotonsync openprotonsync config exclude --list
-
-# Authenticate again
-sudo docker exec -it openprotonsync openprotonsync auth
-
-# Safely clear a verified stale process lock
-sudo docker exec openprotonsync openprotonsync unlock
-
-# Restart and follow logs
-sudo docker restart openprotonsync
-sudo docker logs --tail 100 -f openprotonsync
-```
-
-## Optional dashboard sign-in
-
-CLI authentication is the simplest choice. Browser sign-in is disabled by default. To enable it,
-generate a separate access token:
-
-```bash
-openssl rand -base64 48
-```
-
-Add both values directly under the Compose `environment` section:
-
-```yaml
-WEB_AUTH_ENABLED: '1'
-WEB_AUTH_ACCESS_TOKEN: 'PASTE_A_SEPARATE_TOKEN_OF_AT_LEAST_32_CHARACTERS'
-```
-
-Never reuse `KEYRING_PASSWORD` as this token. Browser sign-in over plain HTTP is limited to
-`localhost`. For access from another machine, place the dashboard behind an authenticated HTTPS
-reverse proxy or VPN. Only then add `WEB_AUTH_TRUST_PROXY: '1'` and bind the direct port to
-`127.0.0.1:4242:4242`.
-
-## Native installation
-
-Docker works well on a server or NAS, but the application is not Docker-only. A native build requires
-[Bun](https://bun.sh/), Git, a C/C++ build toolchain, Python, and the platform dependencies needed
-by `keytar`.
-
-```bash
-git clone https://github.com/Robje007/OpenProtonSync.git
-cd openprotonsync
-bun install
-bun run build
-bun link
-openprotonsync auth
-openprotonsync config
-openprotonsync start
-```
-
-Native configuration is stored below the normal platform config/state directories. Run
-`openprotonsync config --help` for non-interactive commands and `openprotonsync start --help`
-for one-shot, watch, dry-run, and service options.
-
 ## Exclusions
 
 The configurable exclusion list starts empty: OpenProtonSync does not decide which of your regular
@@ -385,39 +214,157 @@ setting protects dashboard pages, assets, event streams, and API endpoints.
 Only a salted scrypt password hash is stored in the configuration. HTTP Basic credentials are not
 encrypted in transit, so place the dashboard behind HTTPS when accessing it over a network.
 
+## Signing in
+
+`openprotonsync auth` asks for your Proton username, password and, if enabled, your two-factor code
+(security keys are not supported) and mailbox password. The session is kept in the macOS Keychain.
+`openprotonsync auth --logout` removes it from this Mac.
+
 ## Troubleshooting
 
-### “Local path does not exist”
-
-Use the container-side mount path, for example `/data/files`.
-
-### “Another instance is already running”
-
-Do not start a second sync process with `docker exec`. The container already runs it. If no process
-is actually active, use the `unlock` command shown above.
-
-### “Refresh token expired”
-
-Run `openprotonsync auth` again. In Docker, the container stays online and checks for updated
-credentials once per minute without flooding its logs.
-
-### Dashboard is not reachable
-
-Check `sudo docker ps` for `0.0.0.0:4242->4242/tcp`, then inspect the logs. The dashboard must bind
-to `0.0.0.0` inside Docker; the image handles this automatically.
-
-### A project generates thousands of jobs
-
-Exclude dependency, cache, build-output, and virtual-environment folders. Source-control working
-trees usually do not need `node_modules` synchronized.
+- **Nothing happens after installing a new build:** macOS asks again for Keychain access because the binary
+  changed. Answer the dialog (“Always Allow”), then check `openprotonsync status`.
+- **“Another instance is already running”:** stop it with `openprotonsync stop`.
+- **“Refresh token expired”:** run `openprotonsync auth` again.
 
 ## Development
 
 ```bash
-bun install
-bun run build:check
-bun test
-bun run build
+make install
+bun test          # run from the repository root; uses a fake Drive and temporary directories
+make pre-commit
+make build
 ```
 
-Contributions and beta reports are welcome on GitHub. This project is GPL-3.0 licensed.
+One upstream test about Windows paths fails on macOS. The Docker and packaging files come from OpenProtonSync
+and are not maintained here; see the [upstream README](https://github.com/Robje007/OpenProtonSync#readme).
+
+## License
+
+GPL-3.0, like both projects it comes from. See [LICENSE](LICENSE).
+
+---
+
+# Français
+
+[English](#openprotonsync--personal-fork) · **Français**
+
+Un fork d'[OpenProtonSync](https://github.com/Robje007/OpenProtonSync) qui répare la synchronisation double
+sens, ajoute un mode **« ajout seul »**, un tableau de bord en français et une barre d'espace. Il synchronise des
+dossiers locaux avec Proton Drive.
+
+> **État : à l'essai.** Les tests automatiques utilisent un faux Drive ; un essai sur un vrai compte, avec des
+> dossiers jetables, est en cours. Ne lui confiez pas la seule copie de quoi que ce soit. Développé et essayé
+> uniquement sur macOS : Docker, Linux et Windows ne sont pas testés dans ce fork. Sans lien avec Proton AG, qui
+> juge son SDK pas encore prêt pour un usage tiers en production.
+
+## Merci
+
+Ce fork repose entièrement sur deux projets :
+
+- **[proton-drive-sync](https://github.com/DamianB-BitFlipper/proton-drive-sync)** de
+  [Damian Barabonkov](https://github.com/DamianB-BitFlipper) et
+  [ses contributeurs](https://github.com/DamianB-BitFlipper/proton-drive-sync/graphs/contributors) : la base
+  d'origine de la synchronisation avec Proton Drive.
+- **[OpenProtonSync](https://github.com/Robje007/OpenProtonSync)** de [Robje007](https://github.com/Robje007) et
+  ses contributeurs : le tableau de bord, les protections, la bêta double sens et l'intégration actuelle du SDK,
+  point de départ de ce fork (v1.2.0). S'il vous est utile, vous pouvez
+  [soutenir son auteur sur Ko-fi](https://ko-fi.com/robje007).
+
+Merci à vous deux d'avoir partagé votre travail sous GPL-3.0. Signalez les problèmes de ce fork
+[ici](https://github.com/kraftpunkapp/OpenProtonSync), pas aux projets d'origine.
+
+## Ce que ce fork change (par rapport à OpenProtonSync v1.2.0)
+
+**Mode « ajout seul » (`upload_add`)**, pour les photos et les archives
+
+- Les nouveautés et modifications sont envoyées ; rien n'est jamais supprimé sur le Drive, même avec des
+  suppressions en attente ou un changement de mode.
+- Un nouveau fichier qui reprend le nom d'un fichier différent du Drive ne l'écrase pas : l'ancien est d'abord
+  renommé `nom (kept date heure).ext`.
+- Un dossier Drive utilisé en ajout seul ne peut pas recouvrir celui d'un dossier qui peut supprimer.
+
+**Réparation du double sens**
+
+- Le SDK reçoit le fournisseur d'identifiant d'événement qu'il exige : les changements du Drive arrivent en direct.
+- Un échec n'arrête plus les autres dossiers ni la vérification périodique, et s'affiche sur le tableau de bord.
+- Une suppression locale est distinguée d'un fichier jamais vu : les suppressions ne sont plus annulées, et une
+  version modifiée l'emporte sur une suppression.
+- Une version locale pas encore envoyée n'est jamais écrasée par un téléchargement.
+- Les suppressions vont toujours dans la corbeille Proton.
+- Les particularités de macOS sont prises en compte : majuscules et accents, liens symboliques cassés, dossiers
+  démontés.
+- Les changements en direct arrivent aussi quand le dossier Drive n'existait pas au premier démarrage.
+
+**Tableau de bord et usage quotidien**
+
+- Anglais et français, au choix dans les réglages.
+- Une barre « Espace Proton Drive » (utilisé / libre).
+- Exclusion intégrée des fichiers système de macOS (`.DS_Store`, etc.).
+- Une configuration refusée s'affiche sur le tableau de bord ; une page de réglages périmée ne peut plus
+  transformer sans le dire un ajout seul en miroir.
+- La session Proton renouvelée est enregistrée au démarrage, ce qui évite des reconnexions forcées.
+
+**Absent :** aucune protection contre les suppressions massives. En envoi seul et en double sens, vider un dossier
+synchronisé le vide aussi sur le Drive (vers la corbeille par défaut).
+
+## Installation (macOS, depuis les sources)
+
+Ce fork ne publie ni paquet ni image Docker.
+
+```bash
+brew tap oven-sh/bun && brew install oven-sh/bun/bun
+git clone https://github.com/kraftpunkapp/OpenProtonSync.git
+cd OpenProtonSync
+make install
+make build
+cp dist/openprotonsync ~/.local/bin/openprotonsync   # un dossier de votre PATH
+openprotonsync auth
+openprotonsync config sync-dir --add ~/Photos --remote /Sauvegardes/Photos --add-only
+openprotonsync start
+```
+
+Le tableau de bord est sur `http://localhost:4242`.
+
+## Les trois modes
+
+| Mode                    | Option       | Ce qui se passe                                                                                            |
+| ----------------------- | ------------ | ---------------------------------------------------------------------------------------------------------- |
+| Envoi seul (par défaut) |              | Ajouts, modifications, déplacements et suppressions du Mac sont envoyés au Drive.                          |
+| Ajout seul              | `--add-only` | Ajouts et modifications sont envoyés ; rien n'est supprimé sur le Drive. Un renommage garde les deux noms. |
+| Double sens (bêta)      | `--two-way`  | Les changements du Drive sont aussi rapportés sur le Mac.                                                  |
+
+En double sens :
+
+- si les deux côtés ont changé, la version du Mac reste en place et est envoyée ; celle du Drive est copiée dans
+  `.proton-sync-conflicts` ;
+- une suppression faite sur le Drive déplace la copie du Mac dans `.proton-sync-recovery` ;
+- les très grosses arborescences sont lentes : préférez plusieurs petits dossiers ;
+- un renommage local qui ne change que les majuscules est annulé : renommez sur le Drive ;
+- des noms du Drive que le Mac ne distingue pas (majuscules, accents) ne sont pas synchronisés et sont signalés ;
+- en ajout seul, un fichier remplacé sous le même nom pendant que le programme est arrêté devient une nouvelle
+  version ; l'ancienne reste dans l'historique du Drive.
+
+## Exclusions
+
+La liste configurable est vide au départ, mais les fichiers système de macOS sont toujours exclus : `.DS_Store`,
+`._*`, `.Spotlight-V100`, `.fseventsd`, `.TemporaryItems` (et les corbeilles comme `.Trashes`). Tout nom commençant
+par `._` est traité comme tel : renommez un vrai fichier qui commencerait ainsi.
+
+```bash
+openprotonsync config exclude --path /chemin/du/dossier --add node_modules '*.tmp'
+openprotonsync config exclude --path /chemin/du/dossier --list
+```
+
+## En cas de souci
+
+- **Rien ne se passe après une nouvelle compilation :** macOS redemande l'accès au Trousseau, car le programme a
+  changé. Répondez à la fenêtre (« Toujours autoriser »), puis vérifiez avec `openprotonsync status`.
+- **« Another instance is already running » :** `openprotonsync stop`.
+- **« Refresh token expired » :** relancez `openprotonsync auth`.
+
+La ligne de commande, les journaux et certains messages du moteur restent en anglais.
+
+## Licence
+
+GPL-3.0, comme les deux projets dont il est issu. Voir [LICENSE](LICENSE).
