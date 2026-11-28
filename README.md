@@ -352,6 +352,19 @@ unless you exclude them yourself. Consider excluding large generated directories
 Platform recycle folders such as `#recycle`, `$RECYCLE.BIN`, `.Trash`, and `.Trashes` are always
 excluded, including when an older configuration contains an explicitly empty exclusion list.
 
+macOS metadata is always excluded too, in every mode and in both directions: `.DS_Store`,
+AppleDouble files (`._*`), `.Spotlight-V100`, `.fseventsd` and `.TemporaryItems`. By the
+AppleDouble convention, any name starting with `._` holds the attributes of the file named after
+it and is treated as metadata: rename a real file whose name starts with `._` if you want it synced.
+
+- Metadata synced by an older version is left where it is: the Drive copy is neither trashed nor
+  downloaded again, and the local copy is never moved to recovery when the Drive copy disappears.
+- Unlike your own exclusions, which keep a two-way folder on Drive when you delete it locally,
+  metadata does not block folder deletes: a folder deleted locally is trashed on Drive with its
+  `.DS_Store`, and a folder deleted on Drive is moved to `.proton-sync-recovery` with the
+  `.DS_Store` Finder left in it. A Drive `._name` file with no `name` beside it may be a user file:
+  it still keeps its folder on Drive.
+
 Exclusions can be scoped to one selected backup mapping. Patterns are relative globs and apply at
 every depth within that mapping:
 

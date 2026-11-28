@@ -125,6 +125,52 @@ describe('two-way resilience', () => {
     expect(listTwoWayErrors()).toEqual([]);
   });
 
+  test('follows live events of a remote root created after startup', async () => {
+    const subscribed: string[] = [];
+    const original = drive.subscribeToTreeEvents.bind(drive);
+    drive.subscribeToTreeEvents = async (scopeId, callback) => {
+      subscribed.push(scopeId);
+      return original(scopeId, callback);
+    };
+    drive.putFile('/Y/y.txt', 'y');
+    const { config, sources } = configure(['/X', '/Y']);
+
+    // Default interval: only a live event can bring the file before the periodic check.
+    await start(config);
+    expect(subscribed).toEqual([drive.treeEventScopeId]);
+    expect(listTwoWayErrors()).toEqual([]);
+
+    drive.putFile('/X/x.txt', 'x');
+    await drive.emitEvent({
+      type: 'node_created',
+      nodeUid: 'some-node',
+      treeEventScopeId: drive.treeEventScopeId,
+      eventId: 'e1',
+    });
+
+    await waitFor(() => existsSync(join(sources[0], 'x.txt')));
+    expect(listTwoWayErrors()).toEqual([]);
+    expect(getStoredEventId(drive.treeEventScopeId)).toBe('e1');
+  });
+
+  test('stores no cursor while a mapping of the scope has no remote root', async () => {
+    drive.putFile('/Y/y.txt', 'y');
+    const { config, sources } = configure(['/X', '/Y']);
+
+    await start(config);
+    drive.putFile('/Y/later.txt', 'later');
+    await drive.emitEvent({
+      type: 'node_created',
+      nodeUid: 'some-node',
+      treeEventScopeId: drive.treeEventScopeId,
+      eventId: 'e1',
+    });
+
+    await waitFor(() => existsSync(join(sources[1], 'later.txt')));
+    await Bun.sleep(50);
+    expect(getStoredEventId(drive.treeEventScopeId)).toBeNull();
+  });
+
   test('keeps checking a remote root that cannot be resolved at startup', async () => {
     drive.putFile('/X/x.txt', 'x');
     const original = drive.getMyFilesRootFolder.bind(drive);

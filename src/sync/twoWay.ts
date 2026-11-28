@@ -18,7 +18,12 @@ import type { NodeData, ProtonDriveClient } from '../proton/types.js';
 import { traverseRemotePath } from '../proton/utils.js';
 import { createEventCursorTracker, type MappingCursor } from './eventCursor.js';
 import { computeFileSha1, deleteChangeToken, getFileState, storeFileState } from './fileState.js';
-import { isPathExcluded } from './exclusions.js';
+import {
+  APPLE_DOUBLE_PREFIX,
+  isMacMetadataName,
+  isMacMetadataPath,
+  isPathExcluded,
+} from './exclusions.js';
 import { buildRemotePath, isLocalPathInside, normalizeRemoteRoot } from './paths.js';
 import { deleteNodeMapping, setNodeMapping } from './nodes.js';
 import { enqueueJob, hasQueuedUpload, requeueBlockedJobs } from './queue.js';
@@ -513,11 +518,23 @@ async function matchesBaseline(
   if (node.type === 'file') return state.revisionUid === (node.activeRevision?.uid ?? null);
   if (node.type !== 'folder') return false;
 
+  const children: NodeData[] = [];
   for await (const result of client.iterateFolderChildren(node.uid)) {
     if (!result.ok || !result.value) {
       throw new Error(`Could not read a remote node: ${String(result.error)}`);
     }
-    const child = result.value;
+    children.push(result.value);
+  }
+  const names = new Set(children.map((child) => child.name));
+  for (const child of children) {
+    if (isMacMetadataName(child.name)) {
+      // macOS metadata goes along with its folder, whether synced or not. A `._name` file
+      // without `name` beside it may be a user file instead: the folder is kept.
+      const appleDouble = child.name.startsWith(APPLE_DOUBLE_PREFIX);
+      if (appleDouble && !names.has(child.name.slice(APPLE_DOUBLE_PREFIX.length))) return false;
+      visited.push(child.uid);
+      continue;
+    }
     let childPath: string;
     try {
       childPath = join(localPath, safeRelativePath([child.name]));
@@ -1238,6 +1255,12 @@ async function reconcileMapping(
         Number(a.isDirectory) - Number(b.isDirectory) || b.localPath.length - a.localPath.length
     );
   for (const state of gone) {
+    if (isMacMetadataPath(state.localPath, syncDir.source_path)) {
+      // Synced before it was excluded: the local copy stays, and goes along with its folder.
+      forgetLocalMapping(state, dryRun);
+      forgetRemoteState(syncDir.source_path, state.nodeUid, dryRun);
+      continue;
+    }
     if (isOccupied(state.localPath)) {
       // Replaced remotely by another node, which this pass already reconciled at that path.
       forgetRemoteState(syncDir.source_path, state.nodeUid, dryRun);
@@ -1348,8 +1371,10 @@ export async function startTwoWaySync(
         rootResult.value.uid,
         normalizeRemoteRoot(syncDir.remote_root).split('/').filter(Boolean)
       );
-      if (!remoteRootUid) return false;
-      const { treeEventScopeId } = await client.getNode(remoteRootUid);
+      // A remote root not created yet (for example by the first upload) will belong to the
+      // My Files volume: its events, including that creation, are followed from there. Until
+      // the mapping reconciles, it covers no event and the cursor of the scope does not move.
+      const { treeEventScopeId } = await client.getNode(remoteRootUid ?? rootResult.value.uid);
       if (!treeEventScopeId) return false;
 
       let schedules = scopeSchedules.get(treeEventScopeId);
