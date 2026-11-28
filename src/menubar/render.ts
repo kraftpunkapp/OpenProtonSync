@@ -56,7 +56,7 @@ function storage(quota: StorageQuota | null): string {
 /** A file name must never be read as parameters, a submenu, a separator or a symbol. */
 function plainName(name: string): string {
   const clean = name
-    .replace(/[\r\n]+/g, ' ')
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
     .replace(/\|/g, '¦')
     .replace(/^[-\s]+/, '');
   return clean.length > NAME_LENGTH ? `${clean.slice(0, NAME_LENGTH - 1)}…` : clean;

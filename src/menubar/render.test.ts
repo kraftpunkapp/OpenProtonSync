@@ -92,6 +92,16 @@ describe('renderMenu', () => {
     expect(lines('ok')).toContain('Aucun envoi depuis 24 h');
   });
 
+  test.each([' ', ' ', '\u0085', '\v', '\f', '\x1c'])(
+    'never lets %j in a name start a new line',
+    (separator) => {
+      const name = ['a', '---', '~~~', ':sun.max:'].join(separator);
+      const recent = [{ name, at: new Date(2026, 10, 28, 14, 19) }];
+      const line = lines('ok', { recent }).find((entry) => entry.includes(':sun.max:'));
+      expect(line).toBe('a --- ~~~ :sun.max: — 14:19 | symbolize=false emojize=false');
+    }
+  );
+
   test('shortens a long name', () => {
     const recent = [{ name: 'x'.repeat(200), at: new Date(2026, 10, 28, 9, 0) }];
     const line = lines('ok', { recent }).find((entry) => entry.startsWith('xxx'))!;
