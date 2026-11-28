@@ -93,8 +93,8 @@ export const dryRunProcessingIds = new Set<number>();
 /** Set of job IDs already synced during dry-run mode */
 export const dryRunSyncedIds = new Set<number>();
 
-const SYNCED_RETENTION_MS = 24 * 60 * 60 * 1000;
-const BLOCKED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+export const SYNCED_RETENTION_MS = 24 * 60 * 60 * 1000;
+export const BLOCKED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const FINISHED_JOB_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 const ORPHAN_SCAN_BATCH_SIZE = 5_000;
 const ORPHAN_DELETE_BATCH_SIZE = 500;
