@@ -218,6 +218,8 @@ export const fr: Record<keyof typeof en, string> = {
     'Le chemin local chevauche une association existante : {path} chevauche {other}',
   'error.invalidSyncMode': 'Sens de synchronisation non valide : {mode}',
   'error.invalidExclusion': 'Exclusion non valide « {glob} » : {message}',
+  'error.staleSettings':
+    "Les réglages ont changé ailleurs depuis l'ouverture de cette page. Rechargez la page et réessayez.",
   'error.syncDirsArray': 'sync_dirs doit être un tableau',
   'error.concurrency': 'sync_concurrency doit être un nombre positif',
   'error.excludePatternsArray': 'exclude_patterns doit être un tableau',

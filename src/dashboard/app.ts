@@ -1281,10 +1281,55 @@ app.get('/api/config', (c) => {
   return c.json({ dryRun: isDryRun, config: currentConfig });
 });
 
-/** Mappings currently saved on disk; the CLI may have changed them since this process started. */
+/**
+ * Configuration currently saved on disk: the CLI or another page may have changed it since this
+ * process last received one. Writes start from it, never from the in-memory copy.
+ */
+function readSavedConfig(): Partial<Config> {
+  if (!existsSync(CONFIG_FILE)) return {};
+  return JSON.parse(readFileSync(CONFIG_FILE, 'utf-8')) as Partial<Config>;
+}
+
+/** Mappings currently saved on disk. */
 function readSavedSyncDirs(): Config['sync_dirs'] {
-  if (!existsSync(CONFIG_FILE)) return [];
-  return (JSON.parse(readFileSync(CONFIG_FILE, 'utf-8')) as Partial<Config>).sync_dirs ?? [];
+  return readSavedConfig().sync_dirs ?? [];
+}
+
+/** A mapping as posted by the settings page. */
+type PostedSyncDir = Config['sync_dirs'][number] & { original_sync_mode?: unknown };
+
+/** Raised when the page saving the settings did not know what is saved now. */
+class StaleSettingsError extends Error {}
+
+/**
+ * Refuse a save made from an outdated view of the saved mappings: a page loaded earlier must
+ * not turn an add-only mapping back into mirroring, nor drop one it never displayed.
+ */
+function assertCurrentView(posted: PostedSyncDir[], knownSourcePaths: unknown): void {
+  const saved = readSavedSyncDirs();
+  const known = new Set(
+    Array.isArray(knownSourcePaths)
+      ? knownSourcePaths.filter((path): path is string => typeof path === 'string')
+      : []
+  );
+  const knownRoots = new Set([...known].map((path) => normalizeLocalRoot(path)));
+  const postedRoots = new Set(posted.map((dir) => normalizeLocalRoot(dir.source_path)));
+
+  for (const dir of posted) {
+    const sourcePath = normalizeLocalRoot(dir.source_path);
+    const existing = saved.find((entry) => normalizeLocalRoot(entry.source_path) === sourcePath);
+    const savedMode = existing ? (existing.sync_mode ?? 'upload') : undefined;
+    const original = dir.original_sync_mode;
+    if (original !== undefined && original !== savedMode) throw new StaleSettingsError();
+    if (original === undefined && savedMode && dir.sync_mode && dir.sync_mode !== savedMode) {
+      throw new StaleSettingsError();
+    }
+  }
+  for (const entry of saved) {
+    const sourcePath = normalizeLocalRoot(entry.source_path);
+    if (postedRoots.has(sourcePath) || knownRoots.has(sourcePath)) continue;
+    if (entry.sync_mode === 'upload_add') throw new StaleSettingsError();
+  }
 }
 
 /** Validate and canonicalize dashboard-provided sync directory mappings. */
@@ -1328,14 +1373,20 @@ function normalizeSyncDirs(syncDirs: Config['sync_dirs']): Config['sync_dirs'] {
 /** Save config and trigger reload */
 app.post('/api/config', async (c) => {
   try {
-    const body = await c.req.json();
+    const { known_source_paths: knownSourcePaths, ...body } = (await c.req.json()) as Record<
+      string,
+      unknown
+    >;
+    const saved = readSavedConfig();
     const newConfig: Config = {
       ...defaultConfig,
-      ...currentConfig,
+      ...saved,
       ...body,
-    };
+    } as Config;
     // Dashboard credentials may only be changed through the dedicated validated endpoint.
-    newConfig.dashboard_auth = currentConfig?.dashboard_auth;
+    newConfig.dashboard_auth = saved.dashboard_auth;
+    // The language has its own validated endpoint too.
+    newConfig.ui_language = saved.ui_language;
 
     // Validate
     if (!Array.isArray(newConfig.sync_dirs)) {
@@ -1344,7 +1395,16 @@ app.post('/api/config', async (c) => {
     if (typeof newConfig.sync_concurrency !== 'number' || newConfig.sync_concurrency < 1) {
       return c.json({ error: t('error.concurrency') }, 400);
     }
-    newConfig.sync_dirs = normalizeSyncDirs(newConfig.sync_dirs);
+    const postedDirs = newConfig.sync_dirs as PostedSyncDir[];
+    newConfig.sync_dirs = normalizeSyncDirs(postedDirs);
+    try {
+      assertCurrentView(postedDirs, knownSourcePaths);
+    } catch (error) {
+      if (error instanceof StaleSettingsError) {
+        return c.json({ error: t('error.staleSettings') }, 409);
+      }
+      throw error;
+    }
     if (!Array.isArray(newConfig.exclude_patterns)) {
       return c.json({ error: t('error.excludePatternsArray') }, 400);
     }
@@ -1424,7 +1484,8 @@ app.post('/api/dashboard-auth', async (c) => {
     if (enabled && username.length < 3) {
       return c.json({ error: t('error.usernameTooShort') }, 400);
     }
-    if (enabled && !currentConfig?.dashboard_auth && password.length < 12) {
+    const saved = readSavedConfig();
+    if (enabled && !saved.dashboard_auth && password.length < 12) {
       return c.json({ error: t('error.passwordTooShort') }, 400);
     }
     if (enabled && password && password.length < 12) {
@@ -1433,13 +1494,13 @@ app.post('/api/dashboard-auth', async (c) => {
 
     const newConfig: Config = {
       ...defaultConfig,
-      ...currentConfig,
+      ...saved,
       dashboard_auth: enabled
         ? {
             username,
             password_hash: password
               ? hashDashboardPassword(password)
-              : currentConfig!.dashboard_auth!.password_hash,
+              : saved.dashboard_auth!.password_hash,
           }
         : undefined,
     };
@@ -1504,7 +1565,8 @@ app.post('/api/add-directory', async (c) => {
       });
     }
 
-    const existingDirs = currentConfig?.sync_dirs || [];
+    const saved = readSavedConfig();
+    const existingDirs = saved.sync_dirs ?? [];
     const overlap = findOverlappingSyncDir(sourcePath, existingDirs);
     if (overlap) {
       return c.html('', 400, {
@@ -1533,10 +1595,10 @@ app.post('/api/add-directory', async (c) => {
     }
     const newConfig: Config = {
       ...defaultConfig,
-      ...currentConfig,
+      ...saved,
       sync_dirs: [...existingDirs, newDir],
       exclude_patterns: [
-        ...(currentConfig?.exclude_patterns ?? defaultConfig.exclude_patterns),
+        ...(saved.exclude_patterns ?? defaultConfig.exclude_patterns),
         ...(excludeGlobs.length > 0 ? [{ path: sourcePath, globs: excludeGlobs }] : []),
       ],
     };

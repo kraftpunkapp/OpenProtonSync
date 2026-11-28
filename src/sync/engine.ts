@@ -438,11 +438,13 @@ export async function runWatchMode(options: SyncOptions): Promise<void> {
 
   let configReloadChain = Promise.resolve();
   const reloadMappings = (): void => {
+    // At once, not after the previous reload: a dashboard page rendered meanwhile from the
+    // older mappings could otherwise save them back.
+    sendConfigToDashboard(getConfig(), dryRun);
     configReloadChain = configReloadChain
       .then(async () => {
         logger.info('Sync mappings or exclusions changed; rebuilding safe queue...');
         const newConfig = getConfig();
-        sendConfigToDashboard(newConfig, dryRun);
         db.transaction((tx) => {
           cleanupOrphanedJobs(dryRun, tx);
           cleanupOrphanedNodeMappings(tx);
