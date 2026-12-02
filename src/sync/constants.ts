@@ -26,8 +26,8 @@ export const WATCHER_DEBOUNCE_MS = 200;
 /** Maximum number of filesystem changes handed to the queue at once. */
 export const SCAN_BATCH_SIZE = 200;
 
-/** Interval for background reconciliation (30 minutes) */
-export const BACKGROUND_RECONCILIATION_INTERVAL_MS = 30 * 60 * 1000;
+/** Interval for background reconciliation (15 minutes; live watching misses events with several large folders) */
+export const BACKGROUND_RECONCILIATION_INTERVAL_MS = 15 * 60 * 1000;
 
 /** Delay between file stats during background reconciliation (~50 files/sec) */
 export const BACKGROUND_RECONCILIATION_THROTTLE_MS = 20;
